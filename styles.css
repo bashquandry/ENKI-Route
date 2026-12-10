@@ -1567,3 +1567,71 @@ svg.icon {
   font-size: 0.8rem;
   cursor: pointer;
 }
+
+/* Per-package car zones (edit modal, shown when a stop has 2+ packages) */
+.pkg-zone-list {
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  overflow-y: auto;
+}
+
+.pkg-zone-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pkg-zone-label {
+  flex: 0 0 auto;
+  min-width: 84px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.pkg-zone-select {
+  flex: 1;
+  width: auto;
+}
+
+/* Shown only while the phone refuses to save (storage full) */
+.save-warning-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 9999;
+  padding: 10px 14px;
+  padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  background: #b91c1c;
+  color: #fff;
+  font-weight: 800;
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+/* Package count on a zone chip (only when 2+ packages share that zone) */
+.zone-chip {
+  position: relative;
+}
+
+.zone-chip-count {
+  position: absolute;
+  top: -6px;
+  right: 2px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--pkg-violet);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 800;
+  line-height: 18px;
+  text-align: center;
+}
+
+.hud-zone-selector {
+  padding-top: 14px;
+}

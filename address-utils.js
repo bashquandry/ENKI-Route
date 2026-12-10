@@ -17,6 +17,23 @@ const SUFFIX_ABBREV = {
   APARTMENT: 'APT', SUITE: 'STE', BUILDING: 'BLDG', FLOOR: 'FL'
 };
 
+// A unit designator must be a whole word ("Fl 2", "Ste B", "# 4"), so street names that merely
+// start with those letters ("Florentine", "Stewart", "Lotus") are never treated as units.
+// "FL" followed by a ZIP is the state of Florida, not a floor.
+const UNIT_WORD = String.raw`(?:(?:apt|apartment|ste|suite|unit|bldg|building|floor|rm|room|lot|spc|space)\b\.?|fl\b(?!\.?\s*\d{5}\b)\.?|#)`;
+const UNIT_TOKEN_RE = new RegExp(String.raw`(?:^|\s)${UNIT_WORD}\s*#?\s*[\w-]+`, 'gi');
+
+/** Remove apartment/suite/unit parts so street-level geocoders and Waze find the building. */
+export function stripUnitDesignators(address) {
+  return String(address || '')
+    .replace(UNIT_TOKEN_RE, ' ')
+    .replace(/\s+,/g, ',')
+    .replace(/,\s*,/g, ',')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s,]+|[\s,]+$/g, '')
+    .trim();
+}
+
 const US_STATES = new Set([
   'AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA',
   'KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ',
@@ -109,7 +126,7 @@ export function parseDisplayAddress(rawAddress, defaultArea = '') {
     }
   }
 
-  const inlineUnitMatch = streetPart.match(/^(.*?)\s+((?:apt|apartment|ste|suite|unit|lot|bldg|fl|#)\s*#?\s*[\w-]+)$/i);
+  const inlineUnitMatch = streetPart.match(/^(.*?)\s+((?:(?:apt|apartment|ste|suite|unit|lot|bldg|fl)\b\.?|#)\s*#?\s*[\w-]+)$/i);
   if (inlineUnitMatch) {
     streetPart = inlineUnitMatch[1].trim();
     const u = inlineUnitMatch[2].trim();
@@ -168,6 +185,134 @@ export function normalizeAddressKey(rawAddress) {
   const unitClean = (d.unit || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   const houseClean = (d.houseNumber || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   return `${houseClean}|${d.normalizedStreet}|${unitClean}`;
+}
+
+const DIRECTION_TOKENS = new Set(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']);
+const SUFFIX_TOKENS = new Set(
+  [...STREET_SUFFIXES].map((s) => (SUFFIX_ABBREV[s] || s).toLowerCase())
+);
+
+function splitStreetParts(normalizedStreet) {
+  const tokens = String(normalizedStreet || '').split(' ').filter(Boolean);
+  const dirs = tokens.filter((t) => DIRECTION_TOKENS.has(t));
+  let core = tokens.filter((t) => !DIRECTION_TOKENS.has(t));
+  let suffix = '';
+  if (core.length > 1 && SUFFIX_TOKENS.has(core[core.length - 1])) {
+    suffix = core[core.length - 1];
+    core = core.slice(0, -1);
+  }
+  return { dirs: dirs.join(' '), core: core.join(' '), suffix };
+}
+
+/** Unit without its label, so "Ste B", "Suite B", "#B" and "Unit B" all compare as "b". */
+function bareUnit(unit) {
+  return String(unit || '')
+    .toLowerCase()
+    .replace(/\b(?:apt|apartment|ste|suite|unit|bldg|building|fl|floor|rm|room|lot|spc|space)\b/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Looser "is this probably the same delivery address?" check used for the duplicate prompt.
+ * Tolerates a missing direction ("8120 Florentine Rd" vs "8120 E Florentine Rd"), a missing
+ * street suffix, and different unit labels ("Ste B" vs "#B"). Never matches when both sides
+ * give a direction or suffix and they differ ("100 N Main" is not "100 S Main").
+ */
+export function addressesLikelySame(rawA, rawB) {
+  const a = parseDisplayAddress(rawA, '');
+  const b = parseDisplayAddress(rawB, '');
+  if (!a.normalizedStreet || !b.normalizedStreet) return false;
+  if (a.houseNumber === 'STOP' || b.houseNumber === 'STOP') {
+    return normalizeAddressKey(rawA) === normalizeAddressKey(rawB);
+  }
+  const houseA = a.houseNumber.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const houseB = b.houseNumber.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (houseA !== houseB) return false;
+  if (bareUnit(a.unit) !== bareUnit(b.unit)) return false;
+
+  const pa = splitStreetParts(a.normalizedStreet);
+  const pb = splitStreetParts(b.normalizedStreet);
+  if (!pa.core || pa.core !== pb.core) return false;
+  if (pa.dirs && pb.dirs && pa.dirs !== pb.dirs) return false;
+  if (pa.suffix && pb.suffix && pa.suffix !== pb.suffix) return false;
+  return true;
+}
+
+/* ==========================================
+   PACKAGES & CAR ZONES
+   Each stop keeps `pkgZones`: one entry per package ('' = not placed yet).
+   `packages` (count) and `zone` (comma list of distinct zones) are kept in sync
+   for older code paths and saved shift logs.
+   ========================================== */
+export const CAR_ZONES = ['FRONT', 'BACK L', 'BACK R', 'BACK', 'TRUNK'];
+
+/** Read a stop's per-package zones without changing it (handles stops saved before pkgZones existed). */
+export function getPkgZones(stop) {
+  const count = Math.max(1, parseInt(stop?.packages, 10) || 1);
+  let zones;
+  if (Array.isArray(stop?.pkgZones)) {
+    zones = stop.pkgZones.map((z) => String(z || ''));
+  } else {
+    const parts = String(stop?.zone || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length <= 1) {
+      // Old single zone: every package was in that zone
+      zones = new Array(count).fill(parts[0] || '');
+    } else {
+      zones = parts.slice(0, count);
+    }
+  }
+  while (zones.length < count) zones.push('');
+  while (zones.length > count) {
+    const blank = zones.lastIndexOf('');
+    zones.splice(blank >= 0 ? blank : zones.length - 1, 1);
+  }
+  return zones;
+}
+
+/** Make `pkgZones`, `packages` and `zone` consistent on a stop. Returns the stop. */
+export function syncStopPackages(stop, zones = getPkgZones(stop)) {
+  const clean = zones.length ? zones.map((z) => String(z || '')) : [''];
+  stop.pkgZones = clean;
+  stop.packages = clean.length;
+  stop.zone = [...new Set(clean.filter(Boolean))].join(', ');
+  return stop;
+}
+
+/** Add `count` packages to a stop, all placed in `zone` ('' = not placed). */
+export function addPackagesToStop(stop, count = 1, zone = '') {
+  const zones = getPkgZones(stop);
+  for (let i = 0; i < Math.max(1, count); i++) zones.push(zone || '');
+  return syncStopPackages(stop, zones);
+}
+
+/** Change the package count, keeping existing placements (removes unplaced packages first). */
+export function setStopPackageCount(stop, count) {
+  const target = Math.max(1, Math.min(99, parseInt(count, 10) || 1));
+  const zones = getPkgZones(stop);
+  while (zones.length < target) zones.push('');
+  while (zones.length > target) {
+    const blank = zones.lastIndexOf('');
+    zones.splice(blank >= 0 ? blank : zones.length - 1, 1);
+  }
+  return syncStopPackages(stop, zones);
+}
+
+/** Per-zone package counts in a fixed order: [{ zone, count }], '' last for unplaced. */
+export function zoneCounts(stop) {
+  const counts = new Map();
+  for (const z of getPkgZones(stop)) counts.set(z, (counts.get(z) || 0) + 1);
+  const order = [...CAR_ZONES, ...[...counts.keys()].filter((z) => z && !CAR_ZONES.includes(z)), ''];
+  return order.filter((z) => counts.has(z)).map((z) => ({ zone: z, count: counts.get(z) }));
+}
+
+/** Short label like "FRONT · TRUNK ×2" (or "FRONT · 1 unplaced"). Empty when nothing is placed. */
+export function zoneSummary(stop) {
+  const list = zoneCounts(stop);
+  if (!list.some((x) => x.zone)) return '';
+  const multi = getPkgZones(stop).length > 1;
+  return list
+    .map(({ zone, count }) => (zone ? `${zone}${multi && count > 1 ? ` ×${count}` : ''}` : `${count} unplaced`))
+    .join(' · ');
 }
 
 /**
@@ -234,12 +379,7 @@ export function buildSingleStopMapsUrl(stop, areaLabel = '', options = false) {
   const useDirectIntent = typeof options === 'boolean' ? options : Boolean(options?.useDirectIntent);
 
   if (navApp === 'waze') {
-    const cleanWazeDest = dest
-      .replace(/\b(?:apt|apartment|ste|suite|unit|bldg|building|fl|floor|rm|room|lot|spc|#)\s*#?\s*[\w-]+/gi, '')
-      .replace(/\s+,/g, ',')
-      .replace(/,\s*,/g, ',')
-      .replace(/\s+/g, ' ')
-      .trim();
+    const cleanWazeDest = stripUnitDesignators(dest);
     return `https://waze.com/ul?q=${encodeURIComponent(cleanWazeDest || dest)}&navigate=yes`;
   }
 
@@ -336,7 +476,7 @@ export function extractAddressesFromOCRText(ocrText) {
   };
 
   const isUnitLine = (line) => {
-    return /^(?:APT|APARTMENT|STE|SUITE|UNIT|BLDG|FL|FLOOR|LOT|#)\s*[\w-]{1,8}$/i.test(line.trim());
+    return /^(?:(?:APT|APARTMENT|STE|SUITE|UNIT|BLDG|FL|FLOOR|LOT)\b\.?|#)\s*[\w-]{1,8}$/i.test(line.trim());
   };
 
   for (let i = 0; i < rawLines.length; i++) {

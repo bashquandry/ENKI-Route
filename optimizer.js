@@ -1,7 +1,7 @@
 // Unified Shared Geocoder (US Census TIGER/Line + Parallel Photon + Serialized Bounded Nominatim)
 // with Hard Timeouts, In-Flight Deduplication, 2-Stage GPS Lock, and Street-Grouped / Closest-First Optimizer
 
-import { buildFullAddressQuery, parseDisplayAddress } from './address-utils.js';
+import { buildFullAddressQuery, parseDisplayAddress, stripUnitDesignators } from './address-utils.js';
 
 const US_STATE_ABBREV_BY_NAME = {
   alabama: 'AL', alaska: 'AK', arizona: 'AZ', arkansas: 'AR', california: 'CA',
@@ -41,12 +41,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 3200) {
  * Strip apartment/suite/unit numbers before sending to street geocoders.
  */
 export function cleanAddressForGeocoder(fullQuery) {
-  return String(fullQuery || '')
-    .replace(/\b(?:apt|apartment|ste|suite|unit|bldg|building|fl|floor|rm|room|lot|spc|#)\s*#?\s*[\w-]+/gi, '')
-    .replace(/\s+,/g, ',')
-    .replace(/,\s*,/g, ',')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return stripUnitDesignators(fullQuery);
 }
 
 /**
