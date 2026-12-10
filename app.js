@@ -1,0 +1,2037 @@
+import {
+  parseDisplayAddress,
+  normalizeAddressKey,
+  isSameStreet,
+  buildFullAddressQuery,
+  buildSingleStopMapsUrl,
+  buildBatchMapsUrl,
+  parseBulkPastedAddresses
+} from './address-utils.js';
+
+import {
+  scanPhotosForAddresses,
+  VoiceStopLoader,
+  playFeedbackTone
+} from './scanner.js';
+
+import {
+  getCurrentGPSPosition,
+  reverseGeocodeArea,
+  hasValidStopCoordinates,
+  geocodeStopsBatch,
+  optimizeRemainingStops
+} from './optimizer.js';
+
+const STORAGE_KEY = 'routehud_state_v1';
+
+const CARRIER_COLORS = {
+  'UPS': '#f59e0b',
+  'Amazon Flex': '#38bdf8',
+  'FedEx': '#a78bfa',
+  'USPS': '#60a5fa',
+  'DHL': '#fbbf24',
+  'Courier': '#94a3b8'
+};
+
+const SAMPLE_STOPS = [
+  { rawAddress: '8120 E Florentine Rd', zone: 'FRONT', note: 'Porch pillar', packages: 2, lat: 34.5994, lon: -112.3156, geocodedQuery: '8120 E Florentine Rd, Prescott Valley, AZ 86314' },
+  { rawAddress: '8183 E Florentine Rd', zone: 'FRONT', note: '', packages: 1, lat: 34.5991, lon: -112.3141, geocodedQuery: '8183 E Florentine Rd, Prescott Valley, AZ 86314' },
+  { rawAddress: '7501 E Civic Cir', zone: 'BACK L', note: 'Shelf #2410', packages: 1, lat: 34.6024, lon: -112.3278, geocodedQuery: '7501 E Civic Cir, Prescott Valley, AZ 86314' },
+  { rawAddress: '3264 N Glassford Hill Rd, Ste B', zone: 'BACK R', note: 'Side entrance', packages: 3, lat: 34.6038, lon: -112.3335, geocodedQuery: '3264 N Glassford Hill Rd, Prescott Valley, AZ 86314' },
+  { rawAddress: '7840 E Lakeshore Dr', zone: 'TRUNK', note: 'Heavy box', packages: 1, lat: 34.5960, lon: -112.3214, geocodedQuery: '7840 E Lakeshore Dr, Prescott Valley, AZ 86314' },
+  { rawAddress: '3787 N Robert Rd', zone: 'TRUNK', note: '', packages: 1, lat: 34.6098, lon: -112.3159, geocodedQuery: '3787 N Robert Rd, Prescott Valley, AZ 86314' }
+];
+
+const SUN_SVG = `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>`;
+const MOON_SVG = `<svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>`;
+const BOX_SVG = `<svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>`;
+const GRIP_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="5" cy="3.5" r="1.3"/><circle cx="11" cy="3.5" r="1.3"/><circle cx="5" cy="8" r="1.3"/><circle cx="11" cy="8" r="1.3"/><circle cx="5" cy="12.5" r="1.3"/><circle cx="11" cy="12.5" r="1.3"/></svg>`;
+
+// App State
+const state = {
+  stops: [],
+  shiftLogs: [],
+  shiftStartedAt: null,
+  activeStopId: null,
+  previousOrderSnapshot: null,
+  areaLabel: '',
+  gpsCoords: null,
+  theme: 'night',
+  navApp: 'google',
+  carrier: 'UPS',
+  confirmWhenAdding: true,
+  optLockClosestFirst: true,
+  optGroupStreets: true,
+  optStartFrom: 'gps',
+  optRoundTrip: false,
+  useDirectIntent: false,
+  geminiApiKey: '',
+  currentView: 'drive'
+};
+
+let wakeLockSentinel = null;
+let undoSnapshot = null;
+let undoTimer = null;
+
+// Edit / Verify-Add Modal State
+let modalMode = 'edit'; // 'edit' | 'confirm-add'
+let editingStopId = null;
+let editingZoneValue = '';
+let editingPkgCount = 1;
+let confirmAddResumeVoice = false;
+
+let pendingOcrItems = [];
+let leafletMap = null;
+let leafletLayerGroup = null;
+let mapAutoPinInFlight = false;
+let voiceLoaderInstance = null;
+
+function uid() {
+  return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+}
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderPkgBadge(count, small = false) {
+  const num = Math.max(1, parseInt(count, 10) || 1);
+  return `<span class="pkg-badge ${small ? 'pkg-badge-sm' : ''}" title="${num} package${num > 1 ? 's' : ''}">${BOX_SVG}<span>${num}</span></span>`;
+}
+
+function formatDuration(ms, { includeSeconds = true } = {}) {
+  if (typeof ms !== 'number' || Number.isNaN(ms) || ms < 0) return '0s';
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+
+  if (hrs > 0) {
+    return `${hrs}h ${mins}m`;
+  }
+  if (mins > 0) {
+    return includeSeconds ? `${mins}m ${secs}s` : `${mins}m`;
+  }
+  return `${secs}s`;
+}
+
+function formatClockTime(epochOrIso) {
+  if (!epochOrIso) return '';
+  const dt = new Date(epochOrIso);
+  if (Number.isNaN(dt.getTime())) return '';
+  return dt.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+/* ==========================================
+   PERSISTENCE, THEME & CARRIER INDICATOR
+   ========================================== */
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (Array.isArray(saved.stops)) {
+      state.stops = saved.stops.map((s) => ({
+        ...s,
+        packages: Math.max(1, parseInt(s.packages, 10) || 1)
+      }));
+    }
+    if (Array.isArray(saved.shiftLogs)) state.shiftLogs = saved.shiftLogs;
+    if (typeof saved.shiftStartedAt === 'number') state.shiftStartedAt = saved.shiftStartedAt;
+    if (saved.activeStopId) state.activeStopId = saved.activeStopId;
+    if (typeof saved.areaLabel === 'string') state.areaLabel = saved.areaLabel;
+    if (saved.gpsCoords) state.gpsCoords = saved.gpsCoords;
+    if (saved.theme === 'day' || saved.theme === 'night') state.theme = saved.theme;
+    if (saved.navApp === 'google' || saved.navApp === 'waze') state.navApp = saved.navApp;
+    if (typeof saved.carrier === 'string') state.carrier = saved.carrier;
+    if (typeof saved.confirmWhenAdding === 'boolean') state.confirmWhenAdding = saved.confirmWhenAdding;
+    if (typeof saved.optLockClosestFirst === 'boolean') state.optLockClosestFirst = saved.optLockClosestFirst;
+    if (typeof saved.optGroupStreets === 'boolean') state.optGroupStreets = saved.optGroupStreets;
+    if (saved.optStartFrom === 'gps' || saved.optStartFrom === 'first') state.optStartFrom = saved.optStartFrom;
+    if (typeof saved.optRoundTrip === 'boolean') state.optRoundTrip = saved.optRoundTrip;
+    if (typeof saved.useDirectIntent === 'boolean') state.useDirectIntent = saved.useDirectIntent;
+    if (typeof saved.geminiApiKey === 'string') state.geminiApiKey = saved.geminiApiKey;
+  } catch {
+    // ignore corrupt storage
+  }
+  // Backfill shiftStartedAt if active stops already exist from an earlier session
+  if (state.stops.length > 0 && !state.shiftStartedAt) {
+    const earliestDelivery = state.stops
+      .filter((s) => typeof s.deliveredAt === 'number')
+      .reduce((min, s) => Math.min(min, s.deliveredAt), Infinity);
+    state.shiftStartedAt = Number.isFinite(earliestDelivery) ? earliestDelivery : Date.now();
+  }
+  ensureValidActiveStop();
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        stops: state.stops,
+        shiftLogs: state.shiftLogs,
+        shiftStartedAt: state.shiftStartedAt,
+        activeStopId: state.activeStopId,
+        areaLabel: state.areaLabel,
+        gpsCoords: state.gpsCoords,
+        theme: state.theme,
+        navApp: state.navApp,
+        carrier: state.carrier,
+        confirmWhenAdding: state.confirmWhenAdding,
+        optLockClosestFirst: state.optLockClosestFirst,
+        optGroupStreets: state.optGroupStreets,
+        optStartFrom: state.optStartFrom,
+        optRoundTrip: state.optRoundTrip,
+        useDirectIntent: state.useDirectIntent,
+        geminiApiKey: state.geminiApiKey
+      })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function applyTheme() {
+  document.documentElement.setAttribute('data-theme', state.theme === 'day' ? 'day' : 'night');
+  const btn = document.getElementById('theme-toggle-btn');
+  if (btn) {
+    btn.innerHTML = state.theme === 'day' ? MOON_SVG : SUN_SVG;
+    btn.title = state.theme === 'day' ? 'Switch to Night Theme' : 'Switch to Daylight Theme';
+  }
+}
+
+function renderCarrierBadge() {
+  const pill = document.getElementById('carrier-header-pill');
+  const textEl = document.getElementById('carrier-header-text');
+  const dotEl = document.getElementById('carrier-dot');
+  if (!pill || !textEl || !dotEl) return;
+
+  if (!state.carrier || state.carrier === 'None') {
+    pill.style.display = 'none';
+    return;
+  }
+
+  pill.style.display = 'inline-flex';
+  textEl.textContent = state.carrier;
+  dotEl.style.background = CARRIER_COLORS[state.carrier] || 'var(--enki-teal)';
+}
+
+/* ==========================================
+   SCREEN WAKE LOCK & PASSIVE GPS SYNC
+   ========================================== */
+async function requestWakeLock() {
+  const pill = document.getElementById('wake-indicator');
+  if (!('wakeLock' in navigator)) return;
+  try {
+    wakeLockSentinel = await navigator.wakeLock.request('screen');
+    pill?.classList.add('active');
+    wakeLockSentinel.addEventListener('release', () => {
+      pill?.classList.remove('active');
+    });
+  } catch {
+    pill?.classList.remove('active');
+  }
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    requestWakeLock();
+  }
+});
+
+function initPassiveGPSWatch() {
+  if (!navigator.permissions || !navigator.geolocation) return;
+  navigator.permissions.query({ name: 'geolocation' }).then((res) => {
+    if (res.state === 'granted') {
+      navigator.geolocation.watchPosition(
+        (pos) => {
+          state.gpsCoords = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+        },
+        () => {},
+        { enableHighAccuracy: false, maximumAge: 45000 }
+      );
+    }
+  }).catch(() => {});
+}
+
+/* ==========================================
+   MODALS: CONFIRMATION & DUPLICATE PROMPT
+   ========================================== */
+function openConfirmDialog({ title, message, confirmLabel = 'Confirm', danger = false }) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('confirm-modal');
+    const titleEl = document.getElementById('confirm-modal-title');
+    const descEl = document.getElementById('confirm-modal-desc');
+    const okBtn = document.getElementById('confirm-ok-btn');
+    const cancelBtn = document.getElementById('confirm-cancel-btn');
+
+    titleEl.textContent = title;
+    descEl.textContent = message;
+    okBtn.textContent = confirmLabel;
+    okBtn.className = danger ? 'btn btn-danger-outline' : 'btn btn-primary';
+    modal.classList.add('open');
+
+    const cleanup = (result) => {
+      modal.classList.remove('open');
+      okBtn.removeEventListener('click', onOk);
+      cancelBtn.removeEventListener('click', onCancel);
+      resolve(result);
+    };
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+
+    okBtn.addEventListener('click', onOk);
+    cancelBtn.addEventListener('click', onCancel);
+  });
+}
+
+function askDuplicateAddressDecision(existingStop, incomingItem) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('duplicate-modal');
+    const desc = document.getElementById('duplicate-modal-desc');
+    const yesBtn = document.getElementById('dup-yes-btn');
+    const noBtn = document.getElementById('dup-no-btn');
+
+    const disp = parseDisplayAddress(existingStop.rawAddress, state.areaLabel);
+    const curPkgs = existingStop.packages || 1;
+    const addPkgs = incomingItem.packages || 1;
+
+    desc.innerHTML = `<strong>${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}${disp.unit ? ' ' + escapeHtml(disp.unit) : ''}</strong> is already in your route (${curPkgs} package${curPkgs > 1 ? 's' : ''}).<br><br>Is this multiple packages for the same stop?`;
+    yesBtn.textContent = `Yes — Multiple Packages (+${addPkgs})`;
+    modal.classList.add('open');
+
+    const cleanup = (isMultiple) => {
+      modal.classList.remove('open');
+      yesBtn.removeEventListener('click', onYes);
+      noBtn.removeEventListener('click', onNo);
+      resolve(isMultiple);
+    };
+    const onYes = () => cleanup(true);
+    const onNo = () => cleanup(false);
+
+    yesBtn.addEventListener('click', onYes);
+    noBtn.addEventListener('click', onNo);
+  });
+}
+
+/* ==========================================
+   STOP HELPERS & DUPLICATE-AWARE ADDITION
+   ========================================== */
+function getPendingStops() {
+  return state.stops.filter((s) => !s.done);
+}
+
+function ensureValidActiveStop() {
+  const pending = getPendingStops();
+  if (pending.length === 0) {
+    state.activeStopId = null;
+    return;
+  }
+  if (!state.activeStopId || !pending.some((s) => s.id === state.activeStopId)) {
+    state.activeStopId = pending[0].id;
+  }
+}
+
+function getActiveStopAndNext() {
+  ensureValidActiveStop();
+  const pending = getPendingStops();
+  if (pending.length === 0) return { current: null, next: null, pendingIndex: -1, pendingTotal: 0 };
+  const idx = Math.max(0, pending.findIndex((s) => s.id === state.activeStopId));
+  return {
+    current: pending[idx],
+    next: pending[idx + 1] || null,
+    pendingIndex: idx,
+    pendingTotal: pending.length
+  };
+}
+
+/**
+ * Silently geocode newly-added or edited stops in the background using the single shared geocoding engine,
+ * so coordinates are already saved on each stop for both Optimize Route and Preview Map!
+ */
+function scheduleBackgroundGeocode(targetStops) {
+  const toResolve = (targetStops || []).filter((s) => s && !hasValidStopCoordinates(s, state.areaLabel));
+  if (toResolve.length === 0) return;
+
+  (async () => {
+    try {
+      if (!state.areaLabel && state.gpsCoords?.lat) {
+        try {
+          const detected = await reverseGeocodeArea(state.gpsCoords.lat, state.gpsCoords.lon);
+          if (detected && !state.areaLabel) {
+            state.areaLabel = detected;
+          }
+        } catch {
+          // ignore silent background reverse lookup failure
+        }
+      }
+
+      await geocodeStopsBatch(toResolve, {
+        areaLabel: state.areaLabel,
+        biasLat: state.gpsCoords?.lat ?? null,
+        biasLon: state.gpsCoords?.lon ?? null,
+        forceRefresh: false,
+        concurrency: 4
+      });
+
+      saveState();
+      if (state.currentView === 'map') {
+        initOrUpdateMap();
+      }
+    } catch {
+      // silent background helper
+    }
+  })();
+}
+
+/**
+ * Add one or more stops while checking for duplicate addresses in the active route.
+ * If an address already exists, asks the user whether to increment packages or skip adding.
+ */
+async function addStopsWithDuplicateCheck(newItems) {
+  if (!Array.isArray(newItems) || newItems.length === 0) return { added: 0, merged: 0 };
+  const startedEmpty = state.stops.length === 0;
+  let added = 0;
+  let merged = 0;
+  const newlyCreatedStops = [];
+
+  for (const item of newItems) {
+    const raw = String(item.rawAddress || '').trim();
+    if (!raw) continue;
+
+    const incomingKey = normalizeAddressKey(raw);
+    const existing = state.stops.find((s) => !s.done && normalizeAddressKey(s.rawAddress) === incomingKey);
+
+    if (existing) {
+      const isMultiple = await askDuplicateAddressDecision(existing, item);
+      if (isMultiple) {
+        existing.packages = (existing.packages || 1) + Math.max(1, parseInt(item.packages, 10) || 1);
+        // Merge car location if new location differs
+        if (item.zone) {
+          if (!existing.zone) {
+            existing.zone = item.zone;
+          } else if (!existing.zone.includes(item.zone)) {
+            existing.zone = `${existing.zone}, ${item.zone}`;
+          }
+        }
+        if (item.note && !existing.note.includes(item.note)) {
+          existing.note = existing.note ? `${existing.note} · ${item.note}` : item.note;
+        }
+        merged++;
+      }
+      continue;
+    }
+
+    const newStop = {
+      id: uid(),
+      rawAddress: raw,
+      zone: item.zone || '',
+      note: item.note || '',
+      packages: Math.max(1, parseInt(item.packages, 10) || 1),
+      done: false,
+      lat: typeof item.lat === 'number' ? item.lat : undefined,
+      lon: typeof item.lon === 'number' ? item.lon : undefined,
+      geocodedQuery: item.geocodedQuery || undefined
+    };
+    state.stops.push(newStop);
+    newlyCreatedStops.push(newStop);
+    added++;
+  }
+
+  // Start shift clock automatically when the first package is added to a new shift
+  if ((startedEmpty || !state.shiftStartedAt) && state.stops.length > 0) {
+    state.shiftStartedAt = Date.now();
+  }
+
+  ensureValidActiveStop();
+  saveState();
+  renderAll();
+  scheduleBackgroundGeocode(newlyCreatedStops);
+  return { added, merged };
+}
+
+function showToast(message, onUndo = null) {
+  const bar = document.getElementById('toast-bar');
+  const txt = document.getElementById('toast-text');
+  const undoBtn = document.getElementById('toast-undo-btn');
+  if (!bar || !txt || !undoBtn) return;
+
+  txt.textContent = message;
+  undoSnapshot = onUndo;
+  undoBtn.style.display = onUndo ? 'inline-block' : 'none';
+  bar.classList.add('visible');
+
+  clearTimeout(undoTimer);
+  undoTimer = setTimeout(() => {
+    bar.classList.remove('visible');
+    undoSnapshot = null;
+  }, 4800);
+}
+
+/* ==========================================
+   GOOGLE MAPS LAUNCHERS (FRESH LINKS ALWAYS)
+   ========================================== */
+function openSingleStopInMaps(stop) {
+  if (!stop) return;
+  const freshUrl = buildSingleStopMapsUrl(stop, state.areaLabel, {
+    navApp: state.navApp,
+    useDirectIntent: state.useDirectIntent
+  });
+  window.open(freshUrl, '_blank', 'noopener');
+}
+
+function openBatchInMaps(stopsSlice) {
+  if (!stopsSlice || stopsSlice.length === 0) {
+    showToast('No remaining stops to batch');
+    return;
+  }
+  const batch = stopsSlice.slice(0, 10);
+  const url = buildBatchMapsUrl(batch, state.areaLabel, state.gpsCoords);
+  window.open(url, '_blank', 'noopener');
+}
+
+/* ==========================================
+   VIEW SWITCHING
+   ========================================== */
+function switchView(viewName, loaderSubTab = null) {
+  state.currentView = viewName;
+  document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
+  document.getElementById(`view-${viewName}`)?.classList.add('active');
+
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.view === viewName);
+  });
+
+  if (loaderSubTab) {
+    switchLoaderTab(loaderSubTab);
+  }
+
+  if (viewName === 'map') {
+    setTimeout(() => {
+      initOrUpdateMap();
+    }, 60);
+  }
+}
+
+function switchLoaderTab(tabName) {
+  document.querySelectorAll('.seg-tab').forEach((t) => {
+    t.classList.toggle('active', t.dataset.loader === tabName);
+  });
+  document.querySelectorAll('.loader-pane').forEach((p) => p.classList.remove('active'));
+  document.getElementById(`loader-${tabName}`)?.classList.add('active');
+}
+
+/* ==========================================
+   RENDER 1: DRIVE HUD
+   ========================================== */
+function renderDriveHUD() {
+  const container = document.getElementById('view-drive');
+  if (!container) return;
+
+  const totalStops = state.stops.length;
+  const doneCount = state.stops.filter((s) => s.done).length;
+  const { current, next, pendingIndex, pendingTotal } = getActiveStopAndNext();
+
+  const navStopsCount = document.getElementById('nav-stops-count');
+  if (navStopsCount) navStopsCount.textContent = String(pendingTotal);
+
+  // Case 1: Empty Route
+  if (totalStops === 0) {
+    container.innerHTML = `
+      <div class="hud-empty-state">
+        <div class="hud-empty-main">
+          <img src="./logo.png" alt="ENKI Route Logo" class="hud-hero-logo" />
+          <h1 class="hud-hero-brand"><span class="hero-enki">ENKI</span> <span class="hero-route">Route</span></h1>
+          <div class="empty-actions-grid">
+            <button class="action-card-btn primary" data-empty-go="voice" type="button">Add by Voice</button>
+            <button class="action-card-btn" data-empty-go="camera" type="button">Scan Screen or Labels</button>
+            <button class="action-card-btn" data-empty-go="paste" type="button">Paste Address List</button>
+          </div>
+        </div>
+        <footer class="hud-epigraph">
+          <span class="hud-epigraph-quote">&ldquo;To strive, to seek, to find, and not to yield.&rdquo;</span>
+          <span class="hud-epigraph-author">&mdash; Lord Alfred Tennyson</span>
+        </footer>
+      </div>
+    `;
+
+    container.querySelectorAll('[data-empty-go]').forEach((btn) => {
+      btn.addEventListener('click', () => switchView('stops', btn.dataset.emptyGo));
+    });
+    return;
+  }
+
+  // Case 2: All Stops Delivered
+  if (!current) {
+    container.innerHTML = `
+      <div class="hud-empty-state">
+        <h1 class="hud-empty-title">Route Complete</h1>
+        <p class="hud-empty-desc">
+          All ${totalStops} stops have been marked delivered. Save this shift to your Log or add more stops.
+        </p>
+        <div class="empty-actions-grid">
+          <button class="action-card-btn primary" id="done-new-shift-btn" type="button">Save & Start New Shift</button>
+          <button class="action-card-btn" id="done-add-more-btn" type="button">Add More Stops</button>
+        </div>
+      </div>
+    `;
+    container.querySelector('#done-new-shift-btn')?.addEventListener('click', handleNewShiftClick);
+    container.querySelector('#done-add-more-btn')?.addEventListener('click', () => switchView('stops', 'voice'));
+    return;
+  }
+
+  // Case 3: Active Stop HUD
+  const disp = parseDisplayAddress(current.rawAddress, state.areaLabel);
+  const overallStopNumber = doneCount + pendingIndex + 1;
+  const pct = Math.round((doneCount / totalStops) * 100);
+  const pendingBatchCount = Math.min(10, pendingTotal - pendingIndex);
+
+  // Up Next Card (always includes compact package count badge + car location)
+  let nextCardHtml = `
+    <div class="hud-next-card">
+      <div class="hud-next-header">
+        <span class="hud-next-eyebrow">Up Next</span>
+      </div>
+      <div class="hud-next-address" style="color:var(--text-muted); font-size:1.08rem; font-weight:600;">Final stop on route</div>
+    </div>
+  `;
+
+  if (next) {
+    const nextDisp = parseDisplayAddress(next.rawAddress, state.areaLabel);
+    const sameSt = isSameStreet(current, next, state.areaLabel);
+    const eyebrowText = sameSt ? 'Same Street — Next Stop' : 'Up Next';
+    nextCardHtml = `
+      <div class="hud-next-card ${sameSt ? 'same-street' : ''}">
+        <div class="hud-next-header">
+          <span class="hud-next-eyebrow">${eyebrowText}</span>
+          <div class="hud-next-badges">
+            ${renderPkgBadge(next.packages || 1, true)}
+            ${next.zone ? `<span class="hud-next-zone-tag">${escapeHtml(next.zone)}</span>` : ''}
+          </div>
+        </div>
+        <div class="hud-next-address">
+          ${escapeHtml(nextDisp.houseNumber)} ${escapeHtml(nextDisp.streetName)}${nextDisp.unit ? ` · ${escapeHtml(nextDisp.unit)}` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  const zones = ['FRONT', 'BACK L', 'BACK R', 'BACK', 'TRUNK'];
+  const isWaze = state.navApp === 'waze';
+  const shiftElapsedHtml = state.shiftStartedAt
+    ? `<span id="hud-shift-elapsed">${escapeHtml(formatDuration(Date.now() - state.shiftStartedAt, { includeSeconds: false }))}</span> · `
+    : '';
+
+  container.innerHTML = `
+    <div class="hud-progress-strip">
+      <div class="hud-progress-meta">
+        <span class="hud-stop-counter">Stop ${overallStopNumber} of ${totalStops}</span>
+        <span>${shiftElapsedHtml}${pendingTotal} remaining</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" style="width:${pct}%;"></div>
+      </div>
+    </div>
+
+    <div class="hud-address-card">
+      <div class="hud-card-top-row">
+        <span class="hud-label">Destination</span>
+        <button id="hud-edit-stop-btn" class="text-action-btn" type="button">Edit</button>
+      </div>
+
+      <div class="hud-house-number">${escapeHtml(disp.houseNumber)}</div>
+      <div class="hud-street-name">${escapeHtml(disp.streetName)}</div>
+
+      <!-- Compact Package Count ALWAYS first in the badge row -->
+      <div class="hud-badges-row">
+        ${renderPkgBadge(current.packages || 1, false)}
+        ${current.zone ? `<span class="hud-pill hud-pill-zone">${escapeHtml(current.zone)}</span>` : ''}
+        ${disp.unit ? `<span class="hud-pill">${escapeHtml(disp.unit)}</span>` : ''}
+      </div>
+
+      ${current.note ? `<div class="hud-note-box">${escapeHtml(current.note)}</div>` : ''}
+      ${disp.cityLine ? `<div class="hud-city-line">${escapeHtml(disp.cityLine)}</div>` : ''}
+
+      <div class="hud-zone-selector" aria-label="Car Location">
+        ${zones.map((z) => `
+          <button class="zone-chip ${current.zone === z ? 'selected' : ''}" data-quick-zone="${z}" type="button">
+            ${z}
+          </button>
+        `).join('')}
+      </div>
+    </div>
+
+    ${nextCardHtml}
+
+    <div class="hud-controls">
+      <div class="hud-primary-btns">
+        <button id="hud-go-maps-btn" class="big-btn btn-maps" type="button">
+          <span>${isWaze ? 'Open Waze' : 'Open Maps'}</span>
+          <span class="big-btn-sub">${isWaze ? 'Turn-by-turn' : 'Single address'}</span>
+        </button>
+        <button id="hud-done-next-btn" class="big-btn btn-done" type="button">
+          <span>Delivered →</span>
+          <span class="big-btn-sub">${next ? 'Next stop' : 'Finish route'}</span>
+        </button>
+      </div>
+
+      <div class="hud-secondary-btns">
+        <button id="hud-prev-btn" class="sec-btn" type="button">← Previous</button>
+        <button id="hud-batch-btn" class="sec-btn batch-sec" type="button">${isWaze ? `Maps Batch ${pendingBatchCount} ↗` : `Batch Next ${pendingBatchCount} ↗`}</button>
+        <button id="hud-all-stops-btn" class="sec-btn" type="button">Stops (${pendingTotal})</button>
+      </div>
+    </div>
+  `;
+
+  container.querySelector('#hud-edit-stop-btn')?.addEventListener('click', () => openEditModal(current.id));
+
+  container.querySelectorAll('[data-quick-zone]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const z = chip.dataset.quickZone;
+      current.zone = current.zone === z ? '' : z;
+      saveState();
+      renderAll();
+    });
+  });
+
+  // Always compute the Google Maps URL dynamically from the live current stop object on click!
+  container.querySelector('#hud-go-maps-btn')?.addEventListener('click', () => {
+    const latest = state.stops.find((s) => s.id === current.id) || current;
+    openSingleStopInMaps(latest);
+  });
+
+  container.querySelector('#hud-batch-btn')?.addEventListener('click', () => {
+    const { pendingIndex: pIdx } = getActiveStopAndNext();
+    const slice = getPendingStops().slice(Math.max(0, pIdx), Math.max(0, pIdx) + 10);
+    openBatchInMaps(slice);
+  });
+
+  container.querySelector('#hud-done-next-btn')?.addEventListener('click', () => markCurrentDelivered());
+  container.querySelector('#hud-prev-btn')?.addEventListener('click', () => stepActiveStop(-1));
+  container.querySelector('#hud-all-stops-btn')?.addEventListener('click', () => switchView('stops'));
+}
+
+function markCurrentDelivered() {
+  const { current, next } = getActiveStopAndNext();
+  if (!current) return;
+
+  const now = Date.now();
+  const priorDeliveredTimes = state.stops
+    .filter((s) => s.done && s.id !== current.id && typeof s.deliveredAt === 'number')
+    .map((s) => s.deliveredAt);
+  const prevAnchor = priorDeliveredTimes.length > 0
+    ? Math.max(...priorDeliveredTimes)
+    : (state.shiftStartedAt || now);
+
+  const prevStopId = current.id;
+  current.done = true;
+  current.deliveredAt = now;
+  current.splitMs = Math.max(0, now - prevAnchor);
+  state.activeStopId = next ? next.id : null;
+
+  playFeedbackTone('done');
+  navigator.vibrate?.(50);
+  saveState();
+  renderAll();
+
+  const splitLabel = formatDuration(current.splitMs);
+  showToast(`Delivered ${parseDisplayAddress(current.rawAddress).houseNumber} (+${splitLabel})`, () => {
+    const target = state.stops.find((s) => s.id === prevStopId);
+    if (target) {
+      target.done = false;
+      delete target.deliveredAt;
+      delete target.splitMs;
+      state.activeStopId = target.id;
+      saveState();
+      renderAll();
+    }
+  });
+}
+
+function stepActiveStop(delta) {
+  const pending = getPendingStops();
+  if (pending.length <= 1) return;
+  const idx = Math.max(0, pending.findIndex((s) => s.id === state.activeStopId));
+  const nextIdx = (idx + delta + pending.length) % pending.length;
+  state.activeStopId = pending[nextIdx].id;
+  saveState();
+  renderAll();
+}
+
+/* ==========================================
+   RENDER 2: STOPS LIST + TOUCH DRAG & DROP
+   ========================================== */
+function renderStopsView() {
+  const areaInput = document.getElementById('area-input');
+  if (areaInput && document.activeElement !== areaInput) {
+    areaInput.value = state.areaLabel;
+  }
+
+  const restoreBtn = document.getElementById('restore-order-btn');
+  if (restoreBtn) {
+    restoreBtn.style.display = state.previousOrderSnapshot ? 'inline-flex' : 'none';
+  }
+
+  const pending = getPendingStops();
+  const batchBtn = document.getElementById('batch-first10-btn');
+  if (batchBtn) {
+    const n = Math.min(10, pending.length);
+    const prefix = state.navApp === 'waze' ? 'Maps Batch' : 'Batch First';
+    batchBtn.textContent = n > 0 ? `${prefix} ${n} ↗` : `${prefix} 10 ↗`;
+  }
+
+  const heading = document.getElementById('stops-list-heading');
+  if (heading) {
+    heading.textContent = `Stops (${pending.length} Remaining · ${state.stops.length} Total)`;
+  }
+
+  const listEl = document.getElementById('stops-list');
+  if (!listEl) return;
+
+  if (state.stops.length === 0) {
+    listEl.innerHTML = `<p class="helper-hint" style="text-align:center; padding:12px 0;">No stops in your route yet.</p>`;
+    return;
+  }
+
+  const orderedDisplay = [
+    ...state.stops.filter((s) => !s.done),
+    ...state.stops.filter((s) => s.done)
+  ];
+
+  listEl.innerHTML = orderedDisplay
+    .map((stop, idx) => {
+      const isCurrent = !stop.done && stop.id === state.activeStopId;
+      const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+
+      return `
+        <div class="stop-row ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''}" data-stop-id="${stop.id}" data-pending="${!stop.done}">
+          ${!stop.done ? `
+            <div class="drag-zone" data-drag-zone="${stop.id}" title="Drag to reorder">
+              <span class="drag-handle">${GRIP_SVG}</span>
+              <div class="stop-num-badge">${idx + 1}</div>
+            </div>
+          ` : `
+            <div class="stop-num-badge">✓</div>
+          `}
+          <div class="stop-row-body" data-select-stop="${stop.id}">
+            <div class="stop-row-addr">${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}</div>
+            <div class="stop-row-sub">
+              ${renderPkgBadge(stop.packages || 1, true)}
+              ${stop.zone ? `<span style="color:var(--zone-amber); font-weight:700;">${escapeHtml(stop.zone)}</span>` : ''}
+              ${disp.unit ? `<span>${escapeHtml(disp.unit)}</span>` : ''}
+              ${stop.note ? `<span>· ${escapeHtml(stop.note)}</span>` : ''}
+              ${stop.done && typeof stop.splitMs === 'number' ? `<span class="log-split-pill">+${escapeHtml(formatDuration(stop.splitMs))}</span>` : ''}
+            </div>
+          </div>
+          <div class="stop-row-actions">
+            ${stop.done ? `<button class="mini-btn" data-reopen="${stop.id}" title="Mark Undelivered" type="button">↺</button>` : ''}
+            <button class="mini-btn" data-edit="${stop.id}" title="Edit Stop" type="button">•••</button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  let suppressNextRowClick = false;
+
+  listEl.querySelectorAll('[data-select-stop]').forEach((el) => {
+    el.addEventListener('click', (e) => {
+      if (suppressNextRowClick) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      const id = el.dataset.selectStop;
+      const stop = state.stops.find((s) => s.id === id);
+      if (!stop) return;
+      if (stop.done) {
+        stop.done = false;
+        delete stop.deliveredAt;
+        delete stop.splitMs;
+      }
+      state.activeStopId = stop.id;
+      saveState();
+      renderAll();
+      switchView('drive');
+    });
+  });
+
+  listEl.querySelectorAll('[data-reopen]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const st = state.stops.find((s) => s.id === btn.dataset.reopen);
+      if (st) {
+        st.done = false;
+        delete st.deliveredAt;
+        delete st.splitMs;
+        ensureValidActiveStop();
+        saveState();
+        renderAll();
+      }
+    });
+  });
+
+  listEl.querySelectorAll('[data-edit]').forEach((btn) => {
+    btn.addEventListener('click', () => openEditModal(btn.dataset.edit));
+  });
+
+  wireTouchDragAndDrop(listEl, () => {
+    suppressNextRowClick = true;
+    setTimeout(() => {
+      suppressNextRowClick = false;
+    }, 250);
+  });
+}
+
+/**
+ * Floating-Card + Live-Slot Drag-and-Drop Reordering (works on both Android touch & desktop mouse).
+ * - Touching the left grip/number zone starts dragging immediately.
+ * - Dragging >5px with a mouse anywhere on the row (except buttons) starts dragging immediately.
+ * - Long-pressing (~260ms) anywhere on the row on touch also starts dragging without breaking normal scrolling.
+ */
+function wireTouchDragAndDrop(listEl, markDragged) {
+  const pendingRows = [...listEl.querySelectorAll('.stop-row[data-pending="true"]')];
+  if (pendingRows.length < 2) return;
+
+  pendingRows.forEach((row) => {
+    row.addEventListener('dragstart', (e) => e.preventDefault());
+
+    row.addEventListener('pointerdown', (downEvt) => {
+      if (downEvt.button !== undefined && downEvt.button !== 0) return;
+      if (downEvt.target.closest('.stop-row-actions')) return;
+
+      const inHandleZone = Boolean(downEvt.target.closest('[data-drag-zone]'));
+      const isMouse = downEvt.pointerType === 'mouse';
+      if (isMouse) {
+        downEvt.preventDefault();
+      }
+
+      const startX = downEvt.clientX;
+      const startY = downEvt.clientY;
+      const initialRect = row.getBoundingClientRect();
+      const pointerOffsetY = startY - initialRect.top;
+
+      let dragging = false;
+      let avatar = null;
+      let longPressTimer = null;
+      let autoScrollRaf = null;
+      let lastClientY = startY;
+
+      const startDragging = () => {
+        if (dragging) return;
+        dragging = true;
+        clearTimeout(longPressTimer);
+        navigator.vibrate?.(30);
+
+        // Create floating visual clone that follows pointer 1:1
+        avatar = row.cloneNode(true);
+        avatar.classList.add('stop-drag-avatar');
+        avatar.style.width = `${initialRect.width}px`;
+        avatar.style.height = `${initialRect.height}px`;
+        avatar.style.left = `${initialRect.left}px`;
+        avatar.style.top = `${ lastClientY - pointerOffsetY }px`;
+        document.body.appendChild(avatar);
+
+        row.classList.add('drag-placeholder');
+
+        const autoScrollTick = () => {
+          if (!dragging) return;
+          const scroller = document.querySelector('.view-container');
+          if (scroller) {
+            const scRect = scroller.getBoundingClientRect();
+            if (lastClientY < scRect.top + 60) {
+              scroller.scrollTop -= 9;
+              updateSlotPosition(lastClientY);
+            } else if (lastClientY > scRect.bottom - 60) {
+              scroller.scrollTop += 9;
+              updateSlotPosition(lastClientY);
+            }
+          }
+          autoScrollRaf = requestAnimationFrame(autoScrollTick);
+        };
+        autoScrollRaf = requestAnimationFrame(autoScrollTick);
+      };
+
+      const updateSlotPosition = (clientY) => {
+        const siblings = [...listEl.querySelectorAll('.stop-row[data-pending="true"]')].filter(
+          (r) => r !== row
+        );
+        for (const sib of siblings) {
+          const rect = sib.getBoundingClientRect();
+          const mid = rect.top + rect.height / 2;
+          if (clientY < mid) {
+            if (row.nextElementSibling !== sib) {
+              listEl.insertBefore(row, sib);
+            }
+            return;
+          }
+        }
+        // Otherwise place after the last pending row (before any completed rows)
+        const firstDone = listEl.querySelector('.stop-row[data-pending="false"]');
+        if (firstDone) {
+          listEl.insertBefore(row, firstDone);
+        } else {
+          listEl.appendChild(row);
+        }
+      };
+
+      // If grabbed by the left grip/number zone on touch, start immediately
+      if (inHandleZone && !isMouse) {
+        downEvt.preventDefault();
+        startDragging();
+      } else if (!isMouse) {
+        // On touch body, allow normal scroll if finger moves early, or start drag after 260ms hold
+        longPressTimer = setTimeout(() => {
+          startDragging();
+        }, 260);
+      }
+
+      const onMove = (moveEvt) => {
+        if (moveEvt.pointerId !== downEvt.pointerId) return;
+        lastClientY = moveEvt.clientY;
+        const dx = moveEvt.clientX - startX;
+        const dy = moveEvt.clientY - startY;
+
+        if (!dragging) {
+          if (isMouse) {
+            if (Math.hypot(dx, dy) > 5) {
+              startDragging();
+            }
+          } else {
+            // If finger scrolled >9px before long-press fired, cancel long-press so page scrolls normally
+            if (Math.hypot(dx, dy) > 9) {
+              cleanup(false);
+              return;
+            }
+          }
+        }
+
+        if (dragging) {
+          if (moveEvt.cancelable) moveEvt.preventDefault();
+          if (avatar) {
+            avatar.style.top = `${moveEvt.clientY - pointerOffsetY}px`;
+          }
+          updateSlotPosition(moveEvt.clientY);
+        }
+      };
+
+      const cleanup = (commitOrder) => {
+        clearTimeout(longPressTimer);
+        cancelAnimationFrame(autoScrollRaf);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+
+        if (avatar && avatar.parentNode) {
+          avatar.parentNode.removeChild(avatar);
+        }
+        avatar = null;
+        row.classList.remove('drag-placeholder');
+
+        if (commitOrder && dragging) {
+          markDragged?.();
+          const newPendingIds = [...listEl.querySelectorAll('.stop-row[data-pending="true"]')].map(
+            (r) => r.dataset.stopId
+          );
+          const stopMap = new Map(state.stops.map((s) => [s.id, s]));
+          const reorderedPending = newPendingIds.map((id) => stopMap.get(id)).filter(Boolean);
+          const doneStops = state.stops.filter((s) => s.done);
+
+          state.stops = [...reorderedPending, ...doneStops];
+          if (reorderedPending.length > 0) {
+            state.activeStopId = reorderedPending[0].id;
+          }
+          saveState();
+          renderAll();
+        }
+        dragging = false;
+      };
+
+      const onUp = (upEvt) => {
+        if (upEvt.pointerId !== downEvt.pointerId) return;
+        cleanup(true);
+      };
+
+      const onCancel = (cancelEvt) => {
+        if (cancelEvt.pointerId !== downEvt.pointerId) return;
+        cleanup(false);
+      };
+
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+    });
+  });
+}
+
+/* ==========================================
+   RENDER 3: ROUTE PREVIEW MAP (MANUAL-ONLY PINNING, SHARED COORDINATES)
+   ========================================== */
+async function pinAllStopsOnMap(forceRefresh = false) {
+  if (mapAutoPinInFlight || state.stops.length === 0) return;
+  mapAutoPinInFlight = true;
+  const mapLocateBtn = document.getElementById('map-locate-all-btn');
+  if (mapLocateBtn) {
+    mapLocateBtn.disabled = true;
+    mapLocateBtn.textContent = 'Locating...';
+  }
+
+  try {
+    if (!state.areaLabel) {
+      try {
+        const pos = await getCurrentGPSPosition(4500);
+        state.gpsCoords = { lat: pos.lat, lon: pos.lon };
+        const detectedArea = await reverseGeocodeArea(pos.lat, pos.lon);
+        if (detectedArea) state.areaLabel = detectedArea;
+      } catch {
+        // continue with available context
+      }
+    }
+
+    const targets = forceRefresh
+      ? state.stops
+      : state.stops.filter((s) => !hasValidStopCoordinates(s, state.areaLabel));
+
+    if (targets.length > 0) {
+      await geocodeStopsBatch(targets, {
+        areaLabel: state.areaLabel,
+        biasLat: state.gpsCoords?.lat ?? null,
+        biasLon: state.gpsCoords?.lon ?? null,
+        forceRefresh,
+        onProgress: (d, t) => {
+          if (mapLocateBtn) mapLocateBtn.textContent = `Pinning ${d}/${t}...`;
+        }
+      });
+    }
+    saveState();
+    renderStopsView();
+    initOrUpdateMap();
+  } finally {
+    mapAutoPinInFlight = false;
+    if (mapLocateBtn) {
+      mapLocateBtn.disabled = false;
+    }
+    initOrUpdateMap();
+  }
+}
+
+function initOrUpdateMap() {
+  const mapEl = document.getElementById('route-map');
+  if (!mapEl || !window.L) return;
+
+  if (!leafletMap) {
+    leafletMap = window.L.map(mapEl, { zoomControl: true }).setView([39.8283, -98.5795], 4);
+    window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(leafletMap);
+    leafletLayerGroup = window.L.layerGroup().addTo(leafletMap);
+  }
+
+  leafletMap.invalidateSize();
+  leafletLayerGroup.clearLayers();
+
+  const pending = state.stops.filter((s) => !s.done);
+  const done = state.stops.filter((s) => s.done);
+  const allOrdered = [...pending, ...done];
+  const locatedCount = allOrdered.filter((s) => typeof s.lat === 'number').length;
+  const missingCount = allOrdered.length - locatedCount;
+
+  const summaryEl = document.getElementById('map-summary-text');
+  if (summaryEl) {
+    summaryEl.textContent = allOrdered.length === 0
+      ? 'Route Preview · No stops'
+      : `Route Preview · ${locatedCount}/${allOrdered.length} pinned`;
+  }
+
+  const mapLocateBtn = document.getElementById('map-locate-all-btn');
+  if (mapLocateBtn && !mapAutoPinInFlight) {
+    if (allOrdered.length === 0) {
+      mapLocateBtn.textContent = 'Load Map Pins';
+      mapLocateBtn.className = 'btn';
+    } else if (missingCount > 0) {
+      mapLocateBtn.textContent = `Load Map Pins (${missingCount})`;
+      mapLocateBtn.className = 'btn btn-primary';
+    } else {
+      mapLocateBtn.textContent = 'Re-pin All';
+      mapLocateBtn.className = 'btn';
+    }
+  }
+
+  const boundsPoints = [];
+  const routeLineCoords = [];
+
+  if (state.gpsCoords?.lat) {
+    const gpsMarker = window.L.circleMarker([state.gpsCoords.lat, state.gpsCoords.lon], {
+      radius: 7,
+      color: '#ffffff',
+      weight: 2,
+      fillColor: '#0284c7',
+      fillOpacity: 1
+    }).bindPopup('<strong>Your GPS Location</strong>');
+    leafletLayerGroup.addLayer(gpsMarker);
+    boundsPoints.push([state.gpsCoords.lat, state.gpsCoords.lon]);
+    routeLineCoords.push([state.gpsCoords.lat, state.gpsCoords.lon]);
+  }
+
+  allOrdered.forEach((stop, idx) => {
+    if (typeof stop.lat !== 'number' || typeof stop.lon !== 'number') return;
+    const isCurrent = !stop.done && stop.id === state.activeStopId;
+    const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+
+    if (!stop.done) {
+      routeLineCoords.push([stop.lat, stop.lon]);
+    }
+    boundsPoints.push([stop.lat, stop.lon]);
+
+    const icon = window.L.divIcon({
+      className: '',
+      html: `<div class="map-pin-icon ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''}" style="width:28px;height:28px;">${stop.done ? '✓' : idx + 1}</div>`,
+      iconSize: [28, 28],
+      iconAnchor: [14, 14]
+    });
+
+    const marker = window.L.marker([stop.lat, stop.lon], { icon });
+    const popupDiv = document.createElement('div');
+    popupDiv.innerHTML = `
+      <div style="font-weight:800; font-size:0.98rem; margin-bottom:4px;">#${idx + 1}: ${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}</div>
+      <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">
+        ${stop.packages || 1} pkg${(stop.packages || 1) > 1 ? 's' : ''}${stop.zone ? ` · ${escapeHtml(stop.zone)}` : ''}
+      </div>
+      <div style="display:flex; gap:6px; margin-top:6px;">
+        <button id="pop-hud-btn" style="padding:6px 10px; border-radius:0; border:none; background:#0ea5e9; color:#04131d; font-weight:800; cursor:pointer;">Show in Drive</button>
+        <button id="pop-maps-btn" style="padding:6px 10px; border-radius:0; border:none; background:#2563eb; color:#fff; font-weight:700; cursor:pointer;">${state.navApp === 'waze' ? 'Waze ↗' : 'Maps ↗'}</button>
+      </div>
+    `;
+    popupDiv.querySelector('#pop-hud-btn')?.addEventListener('click', () => {
+      if (stop.done) {
+        stop.done = false;
+        delete stop.deliveredAt;
+        delete stop.splitMs;
+      }
+      state.activeStopId = stop.id;
+      saveState();
+      renderAll();
+      switchView('drive');
+    });
+    popupDiv.querySelector('#pop-maps-btn')?.addEventListener('click', () => {
+      openSingleStopInMaps(stop);
+    });
+
+    marker.bindPopup(popupDiv);
+    leafletLayerGroup.addLayer(marker);
+  });
+
+  if (routeLineCoords.length >= 2) {
+    const poly = window.L.polyline(routeLineCoords, {
+      color: '#0ea5e9',
+      weight: 3.5,
+      opacity: 0.85,
+      dashArray: '7, 6'
+    });
+    leafletLayerGroup.addLayer(poly);
+  }
+
+  if (boundsPoints.length > 0) {
+    leafletMap.fitBounds(boundsPoints, { padding: [36, 36], maxZoom: 16 });
+  }
+}
+
+/* ==========================================
+   RENDER 4: SHIFT LOGS
+   ========================================== */
+function renderShiftLogs() {
+  const countLabel = document.getElementById('log-count-label');
+  const listEl = document.getElementById('shift-logs-list');
+  if (!listEl) return;
+
+  const logs = state.shiftLogs || [];
+  if (countLabel) {
+    countLabel.textContent = `${logs.length} shift${logs.length === 1 ? '' : 's'}`;
+  }
+
+  if (logs.length === 0) {
+    listEl.innerHTML = `
+      <div class="card-panel" style="text-align:center; padding:26px 18px;">
+        <div style="font-weight:800; font-size:1.05rem;">No Saved Shifts Yet</div>
+        <p class="helper-hint" style="margin-top:4px;">
+          Tap <strong>New Shift</strong> in the Stops tab when finishing a route to save your itinerary here. (<strong>Reset Shift</strong> wipes without saving.)
+        </p>
+      </div>
+    `;
+    return;
+  }
+
+  listEl.innerHTML = logs
+    .map((log) => {
+      const dt = new Date(log.startedAt || log.savedAt);
+      const dateStr = dt.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+      const startClock = formatClockTime(log.startedAt || log.savedAt);
+      const endClock = formatClockTime(log.endedAt || log.savedAt);
+      const windowStr = startClock && endClock && startClock !== endClock ? `${startClock} – ${endClock}` : startClock;
+      const incomplete = Math.max(0, (log.totalStops || 0) - (log.deliveredStops || 0));
+
+      const hasTotalTime = typeof log.totalDurationMs === 'number' && log.totalDurationMs >= 0;
+      const totalTimeLabel = hasTotalTime
+        ? formatDuration(log.totalDurationMs, { includeSeconds: log.totalDurationMs < 60000 })
+        : '';
+      const hasAvgGap = typeof log.avgBetweenMs === 'number' && log.avgBetweenMs > 0;
+      const avgGapLabel = hasAvgGap ? formatDuration(log.avgBetweenMs) : '';
+
+      return `
+        <div class="log-card" data-log-id="${log.id}">
+          <div class="log-card-header">
+            <div>
+              <div class="log-date">${escapeHtml(dateStr)}${windowStr ? ` · ${escapeHtml(windowStr)}` : ''}</div>
+              <div class="log-meta">
+                ${log.carrier && log.carrier !== 'None' ? `${escapeHtml(log.carrier)}` : 'Route'}
+                ${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
+              </div>
+            </div>
+            <div style="display:flex; gap:6px;">
+              <button class="text-action-btn" data-toggle-log="${log.id}" type="button">Details</button>
+              <button class="text-action-btn" style="color:var(--danger);" data-delete-log="${log.id}" type="button">Delete</button>
+            </div>
+          </div>
+
+          <div class="log-stats-row">
+            ${totalTimeLabel ? `<span class="log-stat-pill" style="color:var(--enki-teal);">Total: ${escapeHtml(totalTimeLabel)}</span>` : ''}
+            ${avgGapLabel ? `<span class="log-stat-pill">Avg gap: ${escapeHtml(avgGapLabel)}</span>` : ''}
+            <span class="log-stat-pill" style="color:var(--done-green);">${log.deliveredStops}/${log.totalStops} Delivered</span>
+            ${incomplete > 0 ? `<span class="log-stat-pill" style="color:var(--zone-amber);">${incomplete} Incomplete</span>` : ''}
+            <span class="log-stat-pill" style="color:var(--pkg-violet);">${log.totalPackages || log.totalStops} Pkgs</span>
+          </div>
+
+          <div id="log-details-${log.id}" class="log-stops-details">
+            ${log.startedAt ? `<div style="font-size:0.75rem; color:var(--text-muted); padding:2px 4px;">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
+            ${(log.stops || [])
+              .map((s, idx) => {
+                const d = parseDisplayAddress(s.rawAddress, log.areaLabel);
+                const delivClock = s.done && s.deliveredAt ? formatClockTime(s.deliveredAt) : '';
+                const splitStr = s.done && typeof s.splitMs === 'number' ? `+${formatDuration(s.splitMs)}` : '';
+                return `
+                  <div class="log-stop-line">
+                    <div style="min-width:0; flex:1;">
+                      <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600;">
+                        <strong style="color:${s.done ? 'var(--done-green)' : 'var(--zone-amber)'}; margin-right:5px;">${s.done ? '✓' : '○'}</strong>
+                        ${idx + 1}. ${escapeHtml(d.houseNumber)} ${escapeHtml(d.streetName)}${d.unit ? ' ' + escapeHtml(d.unit) : ''}
+                      </div>
+                      ${(delivClock || s.zone) ? `
+                        <div style="display:flex; gap:6px; align-items:center; margin-top:2px; padding-left:16px;">
+                          ${delivClock ? `<span class="log-clock-text">Delivered ${escapeHtml(delivClock)}</span>` : ''}
+                          ${s.zone ? `<span style="font-size:0.72rem; color:var(--zone-amber); font-weight:700;">${escapeHtml(s.zone)}</span>` : ''}
+                        </div>
+                      ` : ''}
+                    </div>
+                    <span style="flex-shrink:0; display:inline-flex; align-items:center; gap:5px;">
+                      ${splitStr ? `<span class="log-split-pill" title="Time since previous stop (or shift start for 1st delivery)">${escapeHtml(splitStr)}</span>` : ''}
+                      ${renderPkgBadge(s.packages || 1, true)}
+                    </span>
+                  </div>
+                `;
+              })
+              .join('')}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  listEl.querySelectorAll('[data-toggle-log]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const box = document.getElementById(`log-details-${btn.dataset.toggleLog}`);
+      if (box) {
+        const open = box.classList.toggle('open');
+        btn.textContent = open ? 'Hide' : 'Details';
+      }
+    });
+  });
+
+  listEl.querySelectorAll('[data-delete-log]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const ok = await openConfirmDialog({
+        title: 'Delete Shift Log?',
+        message: 'Remove this saved shift from your Log history?',
+        confirmLabel: 'Delete',
+        danger: true
+      });
+      if (!ok) return;
+      state.shiftLogs = state.shiftLogs.filter((l) => l.id !== btn.dataset.deleteLog);
+      saveState();
+      renderShiftLogs();
+    });
+  });
+}
+
+/* ==========================================
+   MASTER RENDER
+   ========================================== */
+function renderAll() {
+  renderCarrierBadge();
+  renderDriveHUD();
+  renderStopsView();
+  renderShiftLogs();
+  if (state.currentView === 'map') {
+    initOrUpdateMap();
+  }
+}
+
+/* ==========================================
+   NEW SHIFT, RESET SHIFT & DEMO HELPERS
+   ========================================== */
+async function handleNewShiftClick() {
+  if (state.stops.length === 0) {
+    showToast('Add stops before saving a shift');
+    return;
+  }
+
+  const incompleteCount = getPendingStops().length;
+  if (incompleteCount > 0) {
+    const confirmed = await openConfirmDialog({
+      title: 'Incomplete Stops Remaining',
+      message: `You still have ${incompleteCount} incomplete stop${incompleteCount > 1 ? 's' : ''} out of ${state.stops.length}. Save this itinerary to the Log and start a new shift?`,
+      confirmLabel: 'Save & New Shift',
+      danger: false
+    });
+    if (!confirmed) return;
+  }
+
+  const now = Date.now();
+  const deliveredStops = state.stops.filter((s) => s.done);
+  const deliveredCount = deliveredStops.length;
+  const totalPackages = state.stops.reduce((sum, s) => sum + (s.packages || 1), 0);
+
+  const deliveredTimestamps = deliveredStops
+    .map((s) => s.deliveredAt)
+    .filter((t) => typeof t === 'number')
+    .sort((a, b) => a - b);
+
+  const startedAt = state.shiftStartedAt || deliveredTimestamps[0] || now;
+  const endedAt = deliveredTimestamps.length > 0 ? deliveredTimestamps[deliveredTimestamps.length - 1] : now;
+  const totalDurationMs = Math.max(0, endedAt - startedAt);
+
+  // Average elapsed time between consecutive deliveries (or splitMs if 1 delivery)
+  let avgBetweenMs = null;
+  if (deliveredTimestamps.length >= 2) {
+    avgBetweenMs = Math.round((deliveredTimestamps[deliveredTimestamps.length - 1] - deliveredTimestamps[0]) / (deliveredTimestamps.length - 1));
+  } else if (deliveredStops.length === 1 && typeof deliveredStops[0].splitMs === 'number') {
+    avgBetweenMs = deliveredStops[0].splitMs;
+  }
+
+  state.shiftLogs.unshift({
+    id: uid(),
+    savedAt: new Date(now).toISOString(),
+    startedAt,
+    endedAt,
+    totalDurationMs,
+    avgBetweenMs,
+    carrier: state.carrier || 'UPS',
+    areaLabel: state.areaLabel || '',
+    totalStops: state.stops.length,
+    deliveredStops: deliveredCount,
+    totalPackages,
+    stops: state.stops.map((s) => ({
+      rawAddress: s.rawAddress,
+      zone: s.zone || '',
+      note: s.note || '',
+      packages: s.packages || 1,
+      done: Boolean(s.done),
+      deliveredAt: typeof s.deliveredAt === 'number' ? s.deliveredAt : undefined,
+      splitMs: typeof s.splitMs === 'number' ? s.splitMs : undefined
+    }))
+  });
+
+  // Keep up to 100 historical shifts
+  if (state.shiftLogs.length > 100) {
+    state.shiftLogs = state.shiftLogs.slice(0, 100);
+  }
+
+  state.stops = [];
+  state.shiftStartedAt = null;
+  state.activeStopId = null;
+  state.previousOrderSnapshot = null;
+  saveState();
+  renderAll();
+  showToast('Shift saved to Log — ready for new shift');
+}
+
+async function clearAllStops() {
+  if (state.stops.length === 0) {
+    showToast('Route is already empty');
+    return;
+  }
+  const ok = await openConfirmDialog({
+    title: 'Reset Shift Without Logging?',
+    message: `Wipe all ${state.stops.length} current stop(s) without saving to the Shift Log?`,
+    confirmLabel: 'Reset Shift',
+    danger: true
+  });
+  if (!ok) return;
+
+  state.stops = [];
+  state.shiftStartedAt = null;
+  state.activeStopId = null;
+  state.previousOrderSnapshot = null;
+  saveState();
+  renderAll();
+  showToast('Shift wiped (no log saved)');
+}
+
+async function loadDemoRoute() {
+  if (!state.areaLabel || state.areaLabel.includes('Boise')) {
+    state.areaLabel = 'Prescott Valley, AZ 86314';
+  }
+  await addStopsWithDuplicateCheck(SAMPLE_STOPS);
+  document.getElementById('settings-modal')?.classList.remove('open');
+  switchView('drive');
+  showToast('Loaded 6 Prescott Valley demo stops');
+}
+
+/* ==========================================
+   EDIT STOP & CONFIRM-ADD MODAL
+   ========================================== */
+function openEditModal(stopId) {
+  const stop = state.stops.find((s) => s.id === stopId);
+  if (!stop) return;
+  modalMode = 'edit';
+  editingStopId = stopId;
+  editingZoneValue = stop.zone || '';
+  editingPkgCount = Math.max(1, parseInt(stop.packages, 10) || 1);
+
+  document.getElementById('edit-modal-title').textContent = 'Edit Stop';
+  document.getElementById('edit-addr-input').value = stop.rawAddress;
+  document.getElementById('edit-note-input').value = stop.note || '';
+  document.getElementById('pkg-count-val').textContent = String(editingPkgCount);
+  document.getElementById('edit-delete-btn').textContent = 'Delete';
+  document.getElementById('edit-save-btn').textContent = 'Save';
+
+  syncEditZoneChips();
+  document.getElementById('edit-modal').classList.add('open');
+}
+
+function openVerifyAddModal(parsedItem, resumeVoiceAfter = false) {
+  modalMode = 'confirm-add';
+  editingStopId = null;
+  editingZoneValue = parsedItem.zone || '';
+  editingPkgCount = Math.max(1, parseInt(parsedItem.packages, 10) || 1);
+  confirmAddResumeVoice = resumeVoiceAfter;
+
+  document.getElementById('edit-modal-title').textContent = 'Confirm Stop';
+  document.getElementById('edit-addr-input').value = parsedItem.rawAddress || '';
+  document.getElementById('edit-note-input').value = parsedItem.note || '';
+  document.getElementById('pkg-count-val').textContent = String(editingPkgCount);
+  document.getElementById('edit-delete-btn').textContent = 'Cancel';
+  document.getElementById('edit-save-btn').textContent = 'Add Stop';
+
+  syncEditZoneChips();
+  document.getElementById('edit-modal').classList.add('open');
+}
+
+function syncEditZoneChips() {
+  document.querySelectorAll('[data-edit-zone]').forEach((btn) => {
+    btn.classList.toggle('selected', btn.dataset.editZone === editingZoneValue);
+  });
+}
+
+function closeEditModal(shouldResumeVoice = false) {
+  const resume = shouldResumeVoice && modalMode === 'confirm-add' && confirmAddResumeVoice;
+  editingStopId = null;
+  confirmAddResumeVoice = false;
+  document.getElementById('edit-modal').classList.remove('open');
+  if (resume && voiceLoaderInstance) {
+    setTimeout(() => voiceLoaderInstance.start(), 220);
+  }
+}
+
+function openSettingsModal() {
+  const settingsModal = document.getElementById('settings-modal');
+  document.getElementById('nav-app-select').value = state.navApp || 'google';
+  document.getElementById('carrier-select').value = state.carrier || 'UPS';
+  document.getElementById('confirm-add-toggle').checked = state.confirmWhenAdding;
+  document.getElementById('opt-closest-first-toggle').checked = state.optLockClosestFirst;
+  document.getElementById('opt-group-streets-toggle').checked = state.optGroupStreets;
+  document.getElementById('opt-start-select').value = state.optStartFrom || 'gps';
+  document.getElementById('opt-end-select').value = state.optRoundTrip ? 'loop' : 'open';
+  document.getElementById('direct-intent-toggle').checked = state.useDirectIntent;
+  document.getElementById('gemini-key-input').value = state.geminiApiKey;
+
+  const qrBody = document.getElementById('phone-qr-body');
+  if (qrBody) {
+    const url = window.location.href;
+    const isLocal = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.protocol === 'file:';
+    if (isLocal) {
+      qrBody.textContent = 'Open your hosted HTTPS link to view the phone QR code.';
+    } else {
+      const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&margin=8&data=${encodeURIComponent(url)}`;
+      qrBody.innerHTML = `
+        <img src="${escapeHtml(qrSrc)}" alt="QR Code for ENKI Route" style="width:148px;height:148px;border-radius:0;background:#fff;padding:4px;margin:4px auto;display:block;" />
+        <div style="margin-top:4px;word-break:break-all;font-size:0.75rem;">${escapeHtml(url)}</div>
+      `;
+    }
+  }
+
+  settingsModal?.classList.add('open');
+}
+
+/* ==========================================
+   INITIALIZATION & EVENT WIRING
+   ========================================== */
+function initApp() {
+  loadState();
+  applyTheme();
+  renderAll();
+  requestWakeLock();
+  initPassiveGPSWatch();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  document.querySelectorAll('.nav-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+
+  document.querySelectorAll('.seg-tab').forEach((tab) => {
+    tab.addEventListener('click', () => switchLoaderTab(tab.dataset.loader));
+  });
+
+  document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
+    state.theme = state.theme === 'day' ? 'night' : 'day';
+    applyTheme();
+    saveState();
+  });
+
+  document.getElementById('settings-btn')?.addEventListener('click', openSettingsModal);
+  document.getElementById('carrier-header-pill')?.addEventListener('click', openSettingsModal);
+
+  // Area Input & Detect GPS
+  const areaInput = document.getElementById('area-input');
+  areaInput?.addEventListener('change', () => {
+    state.areaLabel = areaInput.value.trim();
+    saveState();
+    renderAll();
+    scheduleBackgroundGeocode(state.stops);
+  });
+
+  const detectGpsBtn = document.getElementById('detect-gps-btn');
+  detectGpsBtn?.addEventListener('click', async () => {
+    const origText = detectGpsBtn.textContent;
+    detectGpsBtn.textContent = 'Locating...';
+    detectGpsBtn.disabled = true;
+    try {
+      const pos = await getCurrentGPSPosition();
+      state.gpsCoords = { lat: pos.lat, lon: pos.lon };
+      const label = await reverseGeocodeArea(pos.lat, pos.lon);
+      state.areaLabel = label;
+      saveState();
+      renderAll();
+      showToast(`Area set: ${label}`);
+    } catch (err) {
+      showToast(err?.message || 'Could not detect GPS. Enter City/ZIP manually.');
+    } finally {
+      detectGpsBtn.textContent = origText;
+      detectGpsBtn.disabled = false;
+    }
+  });
+
+  document.getElementById('load-demo-btn')?.addEventListener('click', loadDemoRoute);
+
+  // Direct 1-Tap Batch First 10 Button in Stops View
+  document.getElementById('batch-first10-btn')?.addEventListener('click', () => {
+    const first10 = getPendingStops().slice(0, 10);
+    openBatchInMaps(first10);
+  });
+
+  // Voice Loader (with optional Confirm-Each-Address popup!)
+  const voiceToggleBtn = document.getElementById('voice-toggle-btn');
+  const voiceBtnText = document.getElementById('voice-btn-text');
+
+  voiceLoaderInstance = new VoiceStopLoader({
+    onStopAdded: async (parsed) => {
+      if (state.confirmWhenAdding) {
+        const wasActive = voiceLoaderInstance.active;
+        voiceLoaderInstance.stop();
+        openVerifyAddModal(parsed, wasActive);
+        return;
+      }
+      const { added, merged } = await addStopsWithDuplicateCheck([parsed]);
+      if (merged > 0) {
+        showToast(`Added package to ${parseDisplayAddress(parsed.rawAddress).houseNumber}`);
+      } else if (added > 0) {
+        showToast(`Added ${parseDisplayAddress(parsed.rawAddress).houseNumber} ${parsed.zone ? `(${parsed.zone})` : ''}`);
+      }
+    },
+    onUndoLast: () => {
+      if (state.stops.length > 0) {
+        const removed = state.stops.pop();
+        if (state.stops.length === 0) state.shiftStartedAt = null;
+        ensureValidActiveStop();
+        saveState();
+        renderAll();
+        showToast(`Removed ${removed.rawAddress}`);
+      }
+    },
+    onInterim: (interim) => {
+      if (voiceBtnText && voiceLoaderInstance?.active) {
+        voiceBtnText.textContent = interim ? `"${interim.slice(0, 28)}..."` : 'Listening — Tap to Stop';
+      }
+    },
+    onStateChange: (listening) => {
+      voiceToggleBtn?.classList.toggle('listening', listening);
+      if (voiceBtnText) {
+        voiceBtnText.textContent = listening ? 'Listening — Tap to Stop' : 'Tap & Speak Address';
+      }
+    },
+    onError: (msg) => showToast(msg)
+  });
+
+  voiceToggleBtn?.addEventListener('click', () => {
+    if (voiceLoaderInstance.active) {
+      voiceLoaderInstance.stop();
+    } else {
+      voiceLoaderInstance.start();
+    }
+  });
+
+  // Camera / Photo OCR Scan
+  const handlePhotoScan = async (fileList) => {
+    if (!fileList || fileList.length === 0) return;
+    const statusEl = document.getElementById('scan-status');
+    const reviewBox = document.getElementById('ocr-review-box');
+    const reviewList = document.getElementById('ocr-review-list');
+
+    statusEl.style.display = 'block';
+    statusEl.textContent = 'Preparing scan...';
+    reviewBox.style.display = 'none';
+
+    try {
+      const { items, rawText } = await scanPhotosForAddresses(fileList, {
+        geminiApiKey: state.geminiApiKey,
+        onStatus: (msg) => {
+          statusEl.textContent = msg;
+        }
+      });
+
+      if (items.length === 0) {
+        const fallbackLines = String(rawText || '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length >= 5 && /\d/.test(l))
+          .slice(0, 15)
+          .map((l) => ({ rawAddress: l, zone: '', note: '', packages: 1 }));
+
+        if (fallbackLines.length === 0) {
+          statusEl.textContent = 'No street addresses detected. Try closer framing.';
+          return;
+        }
+        pendingOcrItems = fallbackLines;
+        statusEl.textContent = `Found ${fallbackLines.length} candidate line(s):`;
+      } else {
+        pendingOcrItems = items;
+        statusEl.textContent = `Extracted ${items.length} address(es):`;
+      }
+
+      reviewList.innerHTML = pendingOcrItems
+        .map(
+          (item, i) => `
+          <div class="ocr-review-item">
+            <input type="checkbox" data-ocr-check="${i}" checked />
+            <input type="text" data-ocr-text="${i}" value="${escapeHtml(item.rawAddress)}" />
+          </div>
+        `
+        )
+        .join('');
+      reviewBox.style.display = 'flex';
+    } catch (err) {
+      statusEl.textContent = err?.message || 'Photo scan failed.';
+    }
+  };
+
+  document.getElementById('camera-capture-input')?.addEventListener('change', (e) => {
+    handlePhotoScan(e.target.files);
+    e.target.value = '';
+  });
+  document.getElementById('gallery-pick-input')?.addEventListener('change', (e) => {
+    handlePhotoScan(e.target.files);
+    e.target.value = '';
+  });
+
+  document.getElementById('ocr-confirm-btn')?.addEventListener('click', async () => {
+    const selected = [];
+    document.querySelectorAll('[data-ocr-check]').forEach((chk) => {
+      const idx = parseInt(chk.dataset.ocrCheck, 10);
+      if (!chk.checked) return;
+      const txtInput = document.querySelector(`[data-ocr-text="${idx}"]`);
+      const addr = txtInput?.value?.trim();
+      if (addr) {
+        selected.push({
+          rawAddress: addr,
+          zone: pendingOcrItems[idx]?.zone || '',
+          note: pendingOcrItems[idx]?.note || '',
+          packages: 1
+        });
+      }
+    });
+    document.getElementById('ocr-review-box').style.display = 'none';
+    document.getElementById('scan-status').style.display = 'none';
+    pendingOcrItems = [];
+
+    const { added, merged } = await addStopsWithDuplicateCheck(selected);
+    if (added > 0 || merged > 0) {
+      playFeedbackTone('add');
+      showToast(`Added ${added} stop(s)${merged > 0 ? `, +${merged} multi-pkg` : ''}`);
+    }
+  });
+
+  document.getElementById('ocr-cancel-btn')?.addEventListener('click', () => {
+    pendingOcrItems = [];
+    document.getElementById('ocr-review-box').style.display = 'none';
+    document.getElementById('scan-status').style.display = 'none';
+  });
+
+  // Bulk Paste / Single Add
+  document.getElementById('bulk-add-btn')?.addEventListener('click', async () => {
+    const box = document.getElementById('bulk-paste-input');
+    const parsed = parseBulkPastedAddresses(box?.value || '');
+    if (parsed.length === 0) {
+      showToast('Enter at least one street address');
+      return;
+    }
+    box.value = '';
+
+    // If Confirm-Each-Address is ON and user typed a single address, show the confirm/zone popup!
+    if (state.confirmWhenAdding && parsed.length === 1) {
+      openVerifyAddModal(parsed[0], false);
+      return;
+    }
+
+    const { added, merged } = await addStopsWithDuplicateCheck(parsed);
+    if (added > 0 || merged > 0) {
+      playFeedbackTone('add');
+      showToast(`Added ${added} stop(s)${merged > 0 ? `, +${merged} multi-pkg` : ''}`);
+    }
+  });
+
+  // Optimize Route & Restore Order
+  const optBtn = document.getElementById('optimize-route-btn');
+  const optStatus = document.getElementById('opt-status-label');
+
+  optBtn?.addEventListener('click', async () => {
+    const pending = getPendingStops();
+    if (pending.length < 2) {
+      showToast('Add at least 2 remaining stops to optimize');
+      return;
+    }
+
+    if (!state.previousOrderSnapshot) {
+      state.previousOrderSnapshot = state.stops.map((s) => s.id);
+    }
+
+    optBtn.disabled = true;
+    const origLabel = optBtn.textContent;
+    optBtn.textContent = 'Optimizing...';
+
+    try {
+      let gpsWarning = '';
+      if (state.optStartFrom === 'gps') {
+        try {
+          if (optStatus) optStatus.textContent = 'Reading GPS...';
+          const gps = await getCurrentGPSPosition(4500);
+          state.gpsCoords = { lat: gps.lat, lon: gps.lon };
+          if (!state.areaLabel) {
+            try {
+              const detected = await reverseGeocodeArea(gps.lat, gps.lon);
+              if (detected) state.areaLabel = detected;
+            } catch {
+              // ignore reverse lookup error
+            }
+          }
+        } catch {
+          gpsWarning = state.gpsCoords?.lat
+            ? ' (live GPS timed out — used last GPS)'
+            : ' (GPS unavailable — started from Stop #1)';
+        }
+      }
+
+      const result = await optimizeRemainingStops(state.stops, {
+        areaLabel: state.areaLabel,
+        startCoords: state.gpsCoords,
+        groupStreets: state.optGroupStreets,
+        lockClosestFirst: state.optLockClosestFirst,
+        startFrom: state.optStartFrom,
+        roundTrip: state.optRoundTrip,
+        onStatus: (msg) => {
+          if (optStatus) optStatus.textContent = msg;
+        }
+      });
+
+      state.stops = result.reorderedStops;
+      const firstPending = state.stops.find((s) => !s.done);
+      state.activeStopId = firstPending ? firstPending.id : null;
+      saveState();
+      renderAll();
+
+      const baseSummary = result.unlocatedCount > 0
+        ? `Optimized ${result.locatedCount} stops (${result.unlocatedCount} unverified at end)`
+        : `Optimized ${result.locatedCount} stops (~${result.estimatedDriveMinutes} min drive)`;
+
+      if (optStatus) optStatus.textContent = `~${result.estimatedDriveMinutes}m drive`;
+      showToast(baseSummary + gpsWarning);
+    } catch (err) {
+      showToast(err?.message || 'Optimization error');
+    } finally {
+      optBtn.disabled = false;
+      optBtn.textContent = origLabel;
+    }
+  });
+
+  document.getElementById('restore-order-btn')?.addEventListener('click', () => {
+    if (!state.previousOrderSnapshot) return;
+    const orderMap = new Map(state.previousOrderSnapshot.map((id, idx) => [id, idx]));
+    state.stops.sort((a, b) => (orderMap.get(a.id) ?? 9999) - (orderMap.get(b.id) ?? 9999));
+    state.previousOrderSnapshot = null;
+    ensureValidActiveStop();
+    saveState();
+    renderAll();
+    if (optStatus) optStatus.textContent = '';
+    showToast('Restored previous stop order');
+  });
+
+  // New Shift & Reset Shift
+  document.getElementById('new-shift-btn')?.addEventListener('click', handleNewShiftClick);
+  document.getElementById('clear-all-btn')?.addEventListener('click', clearAllStops);
+
+  // Route Preview Manual Load / Re-pin Button
+  document.getElementById('map-locate-all-btn')?.addEventListener('click', () => {
+    const hasMissing = state.stops.some((s) => !hasValidStopCoordinates(s, state.areaLabel));
+    pinAllStopsOnMap(!hasMissing);
+  });
+
+  // Toast Undo
+  document.getElementById('toast-undo-btn')?.addEventListener('click', () => {
+    if (typeof undoSnapshot === 'function') {
+      undoSnapshot();
+      undoSnapshot = null;
+    }
+    document.getElementById('toast-bar')?.classList.remove('visible');
+  });
+
+  // Edit / Confirm-Add Modal Events
+  document.getElementById('edit-close-btn')?.addEventListener('click', () => closeEditModal(true));
+
+  document.querySelectorAll('[data-edit-zone]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      editingZoneValue = btn.dataset.editZone;
+      syncEditZoneChips();
+    });
+  });
+
+  document.getElementById('pkg-dec-btn')?.addEventListener('click', () => {
+    editingPkgCount = Math.max(1, editingPkgCount - 1);
+    document.getElementById('pkg-count-val').textContent = String(editingPkgCount);
+  });
+  document.getElementById('pkg-inc-btn')?.addEventListener('click', () => {
+    editingPkgCount = Math.min(99, editingPkgCount + 1);
+    document.getElementById('pkg-count-val').textContent = String(editingPkgCount);
+  });
+
+  document.getElementById('edit-save-btn')?.addEventListener('click', async () => {
+    const newAddr = document.getElementById('edit-addr-input').value.trim();
+    const newNote = document.getElementById('edit-note-input').value.trim();
+    if (!newAddr) {
+      showToast('Address cannot be empty');
+      return;
+    }
+
+    if (modalMode === 'confirm-add') {
+      const shouldResume = confirmAddResumeVoice;
+      closeEditModal(false);
+      const { added, merged } = await addStopsWithDuplicateCheck([
+        { rawAddress: newAddr, zone: editingZoneValue, note: newNote, packages: editingPkgCount }
+      ]);
+      if (added > 0 || merged > 0) {
+        playFeedbackTone('add');
+        showToast(merged > 0 ? 'Updated package count on stop' : 'Stop added');
+      }
+      if (shouldResume && voiceLoaderInstance) {
+        setTimeout(() => voiceLoaderInstance.start(), 220);
+      }
+      return;
+    }
+
+    const stop = state.stops.find((s) => s.id === editingStopId);
+    if (!stop) return closeEditModal(false);
+
+    // Always update rawAddress and invalidate cached coords if address text changed at all
+    const addrChanged = newAddr !== stop.rawAddress;
+    if (addrChanged) {
+      stop.rawAddress = newAddr;
+      delete stop.lat;
+      delete stop.lon;
+      delete stop.geocodedQuery;
+    } else {
+      stop.rawAddress = newAddr;
+    }
+    stop.note = newNote;
+    stop.zone = editingZoneValue;
+    stop.packages = editingPkgCount;
+
+    saveState();
+    renderAll();
+    closeEditModal(false);
+    if (addrChanged) {
+      scheduleBackgroundGeocode([stop]);
+    }
+    showToast('Stop updated');
+  });
+
+  document.getElementById('edit-delete-btn')?.addEventListener('click', () => {
+    if (modalMode === 'confirm-add') {
+      closeEditModal(true);
+      return;
+    }
+    if (!editingStopId) return;
+    state.stops = state.stops.filter((s) => s.id !== editingStopId);
+    if (state.stops.length === 0) state.shiftStartedAt = null;
+    ensureValidActiveStop();
+    saveState();
+    renderAll();
+    closeEditModal(false);
+    showToast('Stop deleted');
+  });
+
+  // Settings Modal Save & Close
+  const settingsModal = document.getElementById('settings-modal');
+  document.getElementById('settings-close-btn')?.addEventListener('click', () => settingsModal.classList.remove('open'));
+  document.getElementById('settings-save-btn')?.addEventListener('click', () => {
+    state.navApp = document.getElementById('nav-app-select').value;
+    state.carrier = document.getElementById('carrier-select').value;
+    state.confirmWhenAdding = document.getElementById('confirm-add-toggle').checked;
+    state.optLockClosestFirst = document.getElementById('opt-closest-first-toggle').checked;
+    state.optGroupStreets = document.getElementById('opt-group-streets-toggle').checked;
+    state.optStartFrom = document.getElementById('opt-start-select').value;
+    state.optRoundTrip = document.getElementById('opt-end-select').value === 'loop';
+    state.useDirectIntent = document.getElementById('direct-intent-toggle').checked;
+    state.geminiApiKey = document.getElementById('gemini-key-input').value.trim();
+    saveState();
+    renderAll();
+    settingsModal.classList.remove('open');
+    showToast('Settings saved');
+  });
+
+  // Refresh live shift elapsed readout quietly every 20s while a shift is active
+  setInterval(() => {
+    if (!state.shiftStartedAt || state.stops.length === 0) return;
+    const el = document.getElementById('hud-shift-elapsed');
+    if (el) {
+      el.textContent = formatDuration(Date.now() - state.shiftStartedAt, { includeSeconds: false });
+    }
+  }, 20000);
+}
+
+initApp();

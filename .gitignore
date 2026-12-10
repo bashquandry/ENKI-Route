@@ -1,0 +1,6 @@
+*.zip
+.env
+node_modules/
+.netlify/
+Thumbs.db
+desktop.ini

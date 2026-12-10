@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0C1017" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>ENKI Route</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Flat Header -->
+  <header class="app-header">
+    <div class="brand-group">
+      <div class="brand-mark">
+        <span class="brand-enki">ENKI</span>
+        <span class="brand-route">Route</span>
+      </div>
+      <button id="carrier-header-pill" class="carrier-pill" type="button" title="Change driving service in Settings">
+        <span id="carrier-dot" class="carrier-dot"></span>
+        <span id="carrier-header-text">UPS</span>
+      </button>
+    </div>
+
+    <div class="header-actions">
+      <span id="wake-indicator" class="wake-dot-wrap" title="Screen Wake Lock active while driving">
+        <span class="wake-dot"></span>
+        <span>Awake</span>
+      </span>
+      <button id="theme-toggle-btn" class="icon-btn" type="button" title="Toggle Day / Night Theme" aria-label="Toggle Theme"></button>
+      <button id="settings-btn" class="icon-btn" type="button" title="Settings" aria-label="Settings">
+        <svg class="icon" viewBox="0 0 24 24">
+          <circle cx="12" cy="12" r="3"></circle>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.41 1.09H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- Main Switchable Views -->
+  <main class="view-container">
+    <!-- =====================================
+         VIEW 1: DRIVE HUD
+         ===================================== -->
+    <section id="view-drive" class="view hud-view active"></section>
+
+    <!-- =====================================
+         VIEW 2: STOPS & SHIFT CONTROLS
+         ===================================== -->
+    <section id="view-stops" class="view stops-view">
+      <!-- 1. Add Stops Card -->
+      <div class="card-panel">
+        <div class="panel-header-row">
+          <h2 class="section-label">Add Stops</h2>
+        </div>
+
+        <div class="segmented-tabs">
+          <button class="seg-tab active" data-loader="voice" type="button">Voice</button>
+          <button class="seg-tab" data-loader="camera" type="button">Scan</button>
+          <button class="seg-tab" data-loader="paste" type="button">Paste</button>
+        </div>
+
+        <!-- Pane A: Voice (Clean minimal button only) -->
+        <div id="loader-voice" class="loader-pane active">
+          <button id="voice-toggle-btn" class="mic-btn" type="button">
+            <svg class="icon" viewBox="0 0 24 24">
+              <rect x="9" y="2" width="6" height="11" rx="3"></rect>
+              <path d="M5 10a7 7 0 0 0 14 0"></path>
+              <line x1="12" y1="17" x2="12" y2="22"></line>
+            </svg>
+            <span id="voice-btn-text">Tap & Speak Address</span>
+          </button>
+        </div>
+
+        <!-- Pane B: Camera / Photo Scan -->
+        <div id="loader-camera" class="loader-pane">
+          <div class="scan-btns-grid">
+            <label class="file-label-btn primary">
+              <span>Take Photo</span>
+              <input id="camera-capture-input" type="file" accept="image/*" capture="environment" hidden />
+            </label>
+            <label class="file-label-btn">
+              <span>Choose Photos</span>
+              <input id="gallery-pick-input" type="file" accept="image/*" multiple hidden />
+            </label>
+          </div>
+          <div id="scan-status" class="scan-status" style="display:none;"></div>
+          <div id="ocr-review-box" style="display:none; flex-direction:column; gap:8px;">
+            <div class="panel-header-row">
+              <span class="section-label">Confirm Scanned Stops</span>
+              <button id="ocr-cancel-btn" class="text-action-btn" type="button">Cancel</button>
+            </div>
+            <div id="ocr-review-list" class="ocr-review-list"></div>
+            <button id="ocr-confirm-btn" class="btn btn-primary" type="button">Add Selected Stops</button>
+          </div>
+          <p class="helper-hint">
+            Scan your manifest screen, route sheet, or shipping labels.
+          </p>
+        </div>
+
+        <!-- Pane C: Paste / Type -->
+        <div id="loader-paste" class="loader-pane">
+          <textarea id="bulk-paste-input" class="bulk-textarea" placeholder="One address per line...&#10;8120 E Florentine Rd trunk&#10;3264 N Glassford Hill Rd Ste B front"></textarea>
+          <button id="bulk-add-btn" class="btn btn-primary" type="button">Add Addresses</button>
+        </div>
+
+        <!-- Integrated Delivery Area Bar -->
+        <div class="area-row">
+          <input id="area-input" class="text-input" type="text" placeholder="Route City / ZIP (e.g. Prescott Valley, AZ 86314)" autocomplete="off" />
+          <button id="detect-gps-btn" class="btn" type="button">Use GPS</button>
+        </div>
+      </div>
+
+      <!-- 2. Route & Shift Controls (Ordered: New Shift, Reset Shift, Optimize Route, Batch First #) -->
+      <div class="card-panel">
+        <div class="panel-header-row">
+          <h2 class="section-label">Route & Shift Controls</h2>
+          <span id="opt-status-label" style="font-size:0.78rem; color:var(--enki-teal); font-weight:600;"></span>
+        </div>
+
+        <div class="actions-two-col">
+          <button id="new-shift-btn" class="btn btn-new-shift" type="button">New Shift</button>
+          <button id="clear-all-btn" class="btn btn-danger-outline" type="button">Reset Shift</button>
+        </div>
+
+        <div class="actions-two-col" style="padding-top:8px; border-top:1px solid var(--divider);">
+          <button id="optimize-route-btn" class="btn btn-primary" type="button">Optimize Route</button>
+          <button id="batch-first10-btn" class="btn btn-maps-batch" type="button">Batch First 10 ↗</button>
+        </div>
+
+        <button id="restore-order-btn" class="btn" style="display:none; width:100%;" type="button">↩ Restore Previous Stop Order</button>
+      </div>
+
+      <!-- 3. Drag-and-Drop Stop List -->
+      <div class="card-panel">
+        <div class="panel-header-row">
+          <h2 id="stops-list-heading" class="section-label">Stops (0)</h2>
+          <span style="font-size:0.75rem; color:var(--text-muted);">Drag ⋮⋮ to reorder</span>
+        </div>
+        <div id="stops-list" class="stops-list"></div>
+      </div>
+    </section>
+
+    <!-- =====================================
+         VIEW 3: ROUTE PREVIEW MAP
+         ===================================== -->
+    <section id="view-map" class="view map-view">
+      <div class="map-toolbar">
+        <span id="map-summary-text" style="font-size:0.86rem; font-weight:700; color:var(--text-secondary);">Route Preview</span>
+        <button id="map-locate-all-btn" class="btn" style="height:36px; padding:0 12px; font-size:0.82rem;" type="button">Load Map Pins</button>
+      </div>
+      <div id="route-map"></div>
+    </section>
+
+    <!-- =====================================
+         VIEW 4: SHIFT LOG
+         ===================================== -->
+    <section id="view-log" class="view log-view">
+      <div class="panel-header-row" style="padding: 2px 4px;">
+        <h2 class="section-label">Saved Shift Logs</h2>
+        <span id="log-count-label" style="font-size:0.78rem; color:var(--text-muted);">0 shifts</span>
+      </div>
+      <div id="shift-logs-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+    </section>
+  </main>
+
+  <!-- 4-Tab Bottom Navigation -->
+  <nav class="bottom-nav">
+    <button class="nav-tab active" data-view="drive" type="button">
+      <svg class="icon" viewBox="0 0 24 24">
+        <polygon points="3 11 22 2 13 21 11 13 3 11"></polygon>
+      </svg>
+      <span>Drive</span>
+    </button>
+    <button class="nav-tab" data-view="stops" type="button">
+      <svg class="icon" viewBox="0 0 24 24">
+        <line x1="8" y1="6" x2="21" y2="6"></line>
+        <line x1="8" y1="12" x2="21" y2="12"></line>
+        <line x1="8" y1="18" x2="21" y2="18"></line>
+        <line x1="3" y1="6" x2="3.01" y2="6"></line>
+        <line x1="3" y1="12" x2="3.01" y2="12"></line>
+        <line x1="3" y1="18" x2="3.01" y2="18"></line>
+      </svg>
+      <span>Stops</span>
+      <span id="nav-stops-count" class="nav-count">0</span>
+    </button>
+    <button class="nav-tab" data-view="map" type="button">
+      <svg class="icon" viewBox="0 0 24 24">
+        <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6"></polygon>
+        <line x1="8" y1="2" x2="8" y2="18"></line>
+        <line x1="16" y1="6" x2="16" y2="22"></line>
+      </svg>
+      <span>Preview</span>
+    </button>
+    <button class="nav-tab" data-view="log" type="button">
+      <svg class="icon" viewBox="0 0 24 24">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+        <polyline points="14 2 14 8 20 8"></polyline>
+        <line x1="16" y1="13" x2="8" y2="13"></line>
+        <line x1="16" y1="17" x2="8" y2="17"></line>
+      </svg>
+      <span>Log</span>
+    </button>
+  </nav>
+
+  <!-- Toast with Undo -->
+  <div id="toast-bar" class="toast-bar">
+    <span id="toast-text">Delivered</span>
+    <button id="toast-undo-btn" class="toast-undo-btn" type="button">Undo</button>
+  </div>
+
+  <!-- Edit / Verify-Add Stop Modal -->
+  <div id="edit-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="edit-modal-title">Edit Stop</h3>
+        <button id="edit-close-btn" class="icon-btn" type="button">✕</button>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="edit-addr-input">Street Address & Unit</label>
+        <input id="edit-addr-input" class="text-input" type="text" placeholder="e.g. 8183 E Florentine Rd Apt B" />
+      </div>
+
+      <div class="field-group">
+        <label class="field-label">Car Location</label>
+        <div id="edit-zone-row" class="hud-zone-selector" style="margin-top:0; padding-top:0; border:none;">
+          <button class="zone-chip" data-edit-zone="" type="button">None</button>
+          <button class="zone-chip" data-edit-zone="FRONT" type="button">FRONT</button>
+          <button class="zone-chip" data-edit-zone="BACK L" type="button">BACK L</button>
+          <button class="zone-chip" data-edit-zone="BACK R" type="button">BACK R</button>
+          <button class="zone-chip" data-edit-zone="BACK" type="button">BACK</button>
+          <button class="zone-chip" data-edit-zone="TRUNK" type="button">TRUNK</button>
+        </div>
+      </div>
+
+      <div class="pkg-stepper-row">
+        <span class="field-label" style="color:var(--text-secondary);">Packages at Stop</span>
+        <div class="pkg-stepper-controls">
+          <button id="pkg-dec-btn" class="stepper-btn" type="button">−</button>
+          <span id="pkg-count-val" class="stepper-val">1</span>
+          <button id="pkg-inc-btn" class="stepper-btn" type="button">+</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="edit-note-input">Note / Gate Code</label>
+        <input id="edit-note-input" class="text-input" type="text" placeholder="Optional gate code or porch note" />
+      </div>
+
+      <div style="display:flex; gap:8px; margin-top:4px;">
+        <button id="edit-delete-btn" class="btn btn-danger-outline" type="button">Delete</button>
+        <button id="edit-save-btn" class="btn btn-primary" style="flex:1;" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Duplicate Address / Multiple Packages Prompt Modal -->
+  <div id="duplicate-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>Address Already in Route</h3>
+      </div>
+      <p id="duplicate-modal-desc" style="margin:0; font-size:0.95rem; color:var(--text-secondary); line-height:1.45;"></p>
+      <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
+        <button id="dup-yes-btn" class="btn btn-primary" type="button">Yes — Multiple Packages (+1)</button>
+        <button id="dup-no-btn" class="btn" type="button">No — Do Not Add Extra Stop</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Confirmation Modal -->
+  <div id="confirm-modal" class="modal-backdrop">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3 id="confirm-modal-title">Confirm</h3>
+      </div>
+      <p id="confirm-modal-desc" style="margin:0; font-size:0.94rem; color:var(--text-secondary); line-height:1.45;"></p>
+      <div class="actions-two-col" style="margin-top:4px;">
+        <button id="confirm-cancel-btn" class="btn" type="button">Cancel</button>
+        <button id="confirm-ok-btn" class="btn btn-primary" type="button">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Structured Settings Modal with Uniform Controls & Floating Bottom Save Button -->
+  <div id="settings-modal" class="modal-backdrop">
+    <div class="modal-box settings-shell">
+      <div class="settings-top-bar">
+        <h3>Settings</h3>
+        <button id="settings-close-btn" class="icon-btn" type="button">✕</button>
+      </div>
+
+      <div class="settings-scroll-body">
+        <!-- Section 1: General -->
+        <div class="settings-section">
+          <span class="section-label">General</span>
+
+          <div class="field-group">
+            <label class="field-label" for="nav-app-select">Navigation App</label>
+            <select id="nav-app-select" class="select-input">
+              <option value="google">Google Maps</option>
+              <option value="waze">Waze</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="carrier-select">Driving Service</label>
+            <select id="carrier-select" class="select-input">
+              <option value="UPS">UPS</option>
+              <option value="Amazon Flex">Amazon Flex</option>
+              <option value="FedEx">FedEx</option>
+              <option value="USPS">USPS</option>
+              <option value="DHL">DHL</option>
+              <option value="Courier">Independent / Courier</option>
+              <option value="None">None (Hide Indicator)</option>
+            </select>
+          </div>
+
+          <label class="clean-toggle settings-row-box">
+            <span>Confirm each address when adding</span>
+            <input id="confirm-add-toggle" type="checkbox" />
+          </label>
+        </div>
+
+        <!-- Section 2: Route Optimization -->
+        <div class="settings-section">
+          <span class="section-label">Route Optimization</span>
+
+          <label class="clean-toggle settings-row-box">
+            <span>Start with closest stop to me</span>
+            <input id="opt-closest-first-toggle" type="checkbox" />
+          </label>
+
+          <label class="clean-toggle settings-row-box">
+            <span>Keep same-street stops together</span>
+            <input id="opt-group-streets-toggle" type="checkbox" />
+          </label>
+
+          <div class="field-group">
+            <label class="field-label" for="opt-start-select">Start Route From</label>
+            <select id="opt-start-select" class="select-input">
+              <option value="gps">Current GPS Location</option>
+              <option value="first">First Stop in List</option>
+            </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="opt-end-select">Route Ending</label>
+            <select id="opt-end-select" class="select-input">
+              <option value="open">Finish at Last Stop (Open-ended)</option>
+              <option value="loop">Loop Back Toward Start</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Section 3: Tools & Device -->
+        <div class="settings-section">
+          <span class="section-label">Tools & Device</span>
+
+          <label class="clean-toggle settings-row-box">
+            <span>Android Direct Nav Intent</span>
+            <input id="direct-intent-toggle" type="checkbox" />
+          </label>
+
+          <div class="field-group">
+            <label class="field-label" for="gemini-key-input">Gemini API Key (Optional AI Scan)</label>
+            <input id="gemini-key-input" class="text-input" type="password" placeholder="AIza... (optional)" />
+          </div>
+
+          <button id="load-demo-btn" class="btn" style="width:100%;" type="button">Load Demo Stops</button>
+
+          <div id="phone-qr-section" class="settings-qr-card">
+            <div style="font-size:0.78rem; font-weight:700; color:var(--text-secondary); margin-bottom:6px;">Open on Android Phone</div>
+            <div id="phone-qr-body" style="font-size:0.76rem; color:var(--text-muted);"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-floating-footer">
+        <button id="settings-save-btn" class="btn btn-primary" style="width:100%;" type="button">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
