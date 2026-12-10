@@ -72,6 +72,7 @@ const state = {
   confirmWhenAdding: true,
   optLockClosestFirst: true,
   optGroupStreets: true,
+  optTighten: true,
   optStartFrom: 'gps',
   optRoundTrip: false,
   useDirectIntent: false,
@@ -179,6 +180,7 @@ function loadState() {
     if (typeof saved.confirmWhenAdding === 'boolean') state.confirmWhenAdding = saved.confirmWhenAdding;
     if (typeof saved.optLockClosestFirst === 'boolean') state.optLockClosestFirst = saved.optLockClosestFirst;
     if (typeof saved.optGroupStreets === 'boolean') state.optGroupStreets = saved.optGroupStreets;
+    if (typeof saved.optTighten === 'boolean') state.optTighten = saved.optTighten;
     if (saved.optStartFrom === 'gps' || saved.optStartFrom === 'first') state.optStartFrom = saved.optStartFrom;
     if (typeof saved.optRoundTrip === 'boolean') state.optRoundTrip = saved.optRoundTrip;
     if (typeof saved.useDirectIntent === 'boolean') state.useDirectIntent = saved.useDirectIntent;
@@ -243,6 +245,7 @@ function saveState() {
         confirmWhenAdding: state.confirmWhenAdding,
         optLockClosestFirst: state.optLockClosestFirst,
         optGroupStreets: state.optGroupStreets,
+        optTighten: state.optTighten,
         optStartFrom: state.optStartFrom,
         optRoundTrip: state.optRoundTrip,
         useDirectIntent: state.useDirectIntent,
@@ -1738,6 +1741,7 @@ function openSettingsModal() {
   document.getElementById('confirm-add-toggle').checked = state.confirmWhenAdding;
   document.getElementById('opt-closest-first-toggle').checked = state.optLockClosestFirst;
   document.getElementById('opt-group-streets-toggle').checked = state.optGroupStreets;
+  document.getElementById('opt-tighten-toggle').checked = state.optTighten;
   document.getElementById('opt-start-select').value = state.optStartFrom || 'gps';
   document.getElementById('opt-end-select').value = state.optRoundTrip ? 'loop' : 'open';
   document.getElementById('direct-intent-toggle').checked = state.useDirectIntent;
@@ -2040,6 +2044,7 @@ function initApp() {
         startCoords: state.gpsCoords,
         groupStreets: state.optGroupStreets,
         lockClosestFirst: state.optLockClosestFirst,
+        tighten: state.optTighten,
         startFrom: state.optStartFrom,
         roundTrip: state.optRoundTrip,
         onStatus: (msg) => {
@@ -2194,6 +2199,7 @@ function initApp() {
     state.confirmWhenAdding = document.getElementById('confirm-add-toggle').checked;
     state.optLockClosestFirst = document.getElementById('opt-closest-first-toggle').checked;
     state.optGroupStreets = document.getElementById('opt-group-streets-toggle').checked;
+    state.optTighten = document.getElementById('opt-tighten-toggle').checked;
     state.optStartFrom = document.getElementById('opt-start-select').value;
     state.optRoundTrip = document.getElementById('opt-end-select').value === 'loop';
     state.useDirectIntent = document.getElementById('direct-intent-toggle').checked;
