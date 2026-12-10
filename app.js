@@ -1,11 +1,18 @@
 import {
   parseDisplayAddress,
-  normalizeAddressKey,
   isSameStreet,
   buildFullAddressQuery,
   buildSingleStopMapsUrl,
   buildBatchMapsUrl,
-  parseBulkPastedAddresses
+  parseBulkPastedAddresses,
+  addressesLikelySame,
+  CAR_ZONES,
+  getPkgZones,
+  syncStopPackages,
+  addPackagesToStop,
+  setStopPackageCount,
+  zoneCounts,
+  zoneSummary
 } from './address-utils.js';
 
 import {
@@ -23,6 +30,9 @@ import {
 } from './optimizer.js';
 
 const STORAGE_KEY = 'routehud_state_v1';
+// Shift logs live under their own key so the frequently-saved route state stays small,
+// and a full log history can never block saving a delivery.
+const LOGS_KEY = 'routehud_logs_v1';
 
 const CARRIER_COLORS = {
   'UPS': '#f59e0b',
@@ -34,7 +44,7 @@ const CARRIER_COLORS = {
 };
 
 const SAMPLE_STOPS = [
-  { rawAddress: '8120 E Florentine Rd', zone: 'FRONT', note: 'Porch pillar', packages: 2, lat: 34.5994, lon: -112.3156, geocodedQuery: '8120 E Florentine Rd, Prescott Valley, AZ 86314' },
+  { rawAddress: '8120 E Florentine Rd', zone: 'FRONT', pkgZones: ['FRONT', 'TRUNK'], note: 'Porch pillar', packages: 2, lat: 34.5994, lon: -112.3156, geocodedQuery: '8120 E Florentine Rd, Prescott Valley, AZ 86314' },
   { rawAddress: '8183 E Florentine Rd', zone: 'FRONT', note: '', packages: 1, lat: 34.5991, lon: -112.3141, geocodedQuery: '8183 E Florentine Rd, Prescott Valley, AZ 86314' },
   { rawAddress: '7501 E Civic Cir', zone: 'BACK L', note: 'Shelf #2410', packages: 1, lat: 34.6024, lon: -112.3278, geocodedQuery: '7501 E Civic Cir, Prescott Valley, AZ 86314' },
   { rawAddress: '3264 N Glassford Hill Rd, Ste B', zone: 'BACK R', note: 'Side entrance', packages: 3, lat: 34.6038, lon: -112.3335, geocodedQuery: '3264 N Glassford Hill Rd, Prescott Valley, AZ 86314' },
@@ -76,9 +86,14 @@ let undoTimer = null;
 // Edit / Verify-Add Modal State
 let modalMode = 'edit'; // 'edit' | 'confirm-add'
 let editingStopId = null;
-let editingZoneValue = '';
-let editingPkgCount = 1;
+// One entry per package at the stop being edited ('' = not placed)
+let editingPkgZones = [''];
 let confirmAddResumeVoice = false;
+
+// What the most recent add did, so voice "undo" reverses exactly that
+// ({ type: 'add', stopId } or { type: 'merge', stopId, before }).
+let lastAddActions = [];
+let lastSaveWarningAt = 0;
 
 let pendingOcrItems = [];
 let leafletMap = null;
@@ -131,17 +146,29 @@ function formatClockTime(epochOrIso) {
    PERSISTENCE, THEME & CARRIER INDICATOR
    ========================================== */
 function loadState() {
+  let migrateLogsAfterLoad = false;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return;
     const saved = JSON.parse(raw);
     if (Array.isArray(saved.stops)) {
-      state.stops = saved.stops.map((s) => ({
-        ...s,
-        packages: Math.max(1, parseInt(s.packages, 10) || 1)
-      }));
+      // syncStopPackages also migrates stops saved before per-package zones existed
+      state.stops = saved.stops.map((s) => syncStopPackages({ ...s, note: s.note || '' }));
     }
-    if (Array.isArray(saved.shiftLogs)) state.shiftLogs = saved.shiftLogs;
+    let logsFromOwnKey = null;
+    try {
+      const rawLogs = localStorage.getItem(LOGS_KEY);
+      if (rawLogs) logsFromOwnKey = JSON.parse(rawLogs);
+    } catch {
+      logsFromOwnKey = null;
+    }
+    if (Array.isArray(logsFromOwnKey)) {
+      state.shiftLogs = logsFromOwnKey;
+    } else if (Array.isArray(saved.shiftLogs)) {
+      // One-time migration: logs used to be stored inside the main state key
+      state.shiftLogs = saved.shiftLogs;
+      migrateLogsAfterLoad = true;
+    }
     if (typeof saved.shiftStartedAt === 'number') state.shiftStartedAt = saved.shiftStartedAt;
     if (saved.activeStopId) state.activeStopId = saved.activeStopId;
     if (typeof saved.areaLabel === 'string') state.areaLabel = saved.areaLabel;
@@ -159,6 +186,8 @@ function loadState() {
   } catch {
     // ignore corrupt storage
   }
+  // Move logs to their own key only after every setting is loaded, so the rewrite keeps them
+  if (migrateLogsAfterLoad && saveLogs()) saveState();
   // Backfill shiftStartedAt if active stops already exist from an earlier session
   if (state.stops.length > 0 && !state.shiftStartedAt) {
     const earliestDelivery = state.stops
@@ -169,13 +198,41 @@ function loadState() {
   ensureValidActiveStop();
 }
 
+/**
+ * Persistent banner (not a toast) while saves are failing, so the warning can't be
+ * covered by the next "Delivered" message. Cleared automatically once a save works.
+ */
+function setSaveWarning(message) {
+  let banner = document.getElementById('save-warning-banner');
+  if (!message) {
+    banner?.remove();
+    return;
+  }
+  if (!banner) {
+    banner = document.createElement('div');
+    banner.id = 'save-warning-banner';
+    banner.className = 'save-warning-banner';
+    banner.setAttribute('role', 'alert');
+    document.body.appendChild(banner);
+  }
+  banner.textContent = message;
+}
+
+function warnSaveFailed(message) {
+  setSaveWarning(message);
+  const now = Date.now();
+  if (now - lastSaveWarningAt < 30000) return;
+  lastSaveWarningAt = now;
+  navigator.vibrate?.([80, 60, 80]);
+}
+
+/** Save the active route and settings. Returns false (and warns) if the phone refused the write. */
 function saveState() {
   try {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
         stops: state.stops,
-        shiftLogs: state.shiftLogs,
         shiftStartedAt: state.shiftStartedAt,
         activeStopId: state.activeStopId,
         areaLabel: state.areaLabel,
@@ -192,8 +249,35 @@ function saveState() {
         geminiApiKey: state.geminiApiKey
       })
     );
+    setSaveWarning(null);
+    return true;
   } catch {
-    // ignore storage quota errors
+    warnSaveFailed('⚠ Could not save route — phone storage is full. Delete old shifts in the Log tab.');
+    return false;
+  }
+}
+
+/**
+ * Save shift logs. If storage is full, drops the oldest logs until it fits so the
+ * newest shift is never lost, and tells the driver how many were removed.
+ */
+function saveLogs() {
+  let removed = 0;
+  while (true) {
+    try {
+      localStorage.setItem(LOGS_KEY, JSON.stringify(state.shiftLogs));
+      if (removed > 0) {
+        showToast(`Storage full — removed ${removed} oldest shift log${removed > 1 ? 's' : ''}`);
+      }
+      return true;
+    } catch {
+      if (state.shiftLogs.length <= 1) {
+        warnSaveFailed('⚠ Could not save shift log — phone storage is full.');
+        return false;
+      }
+      state.shiftLogs.pop();
+      removed++;
+    }
   }
 }
 
@@ -400,29 +484,31 @@ async function addStopsWithDuplicateCheck(newItems) {
   let added = 0;
   let merged = 0;
   const newlyCreatedStops = [];
+  const actions = [];
 
   for (const item of newItems) {
     const raw = String(item.rawAddress || '').trim();
     if (!raw) continue;
 
-    const incomingKey = normalizeAddressKey(raw);
-    const existing = state.stops.find((s) => !s.done && normalizeAddressKey(s.rawAddress) === incomingKey);
+    const existing = state.stops.find((s) => !s.done && addressesLikelySame(s.rawAddress, raw));
 
     if (existing) {
       const isMultiple = await askDuplicateAddressDecision(existing, item);
       if (isMultiple) {
-        existing.packages = (existing.packages || 1) + Math.max(1, parseInt(item.packages, 10) || 1);
-        // Merge car location if new location differs
-        if (item.zone) {
-          if (!existing.zone) {
-            existing.zone = item.zone;
-          } else if (!existing.zone.includes(item.zone)) {
-            existing.zone = `${existing.zone}, ${item.zone}`;
-          }
+        const before = {
+          pkgZones: getPkgZones(existing),
+          note: existing.note || ''
+        };
+        // Each added package keeps its own car zone (e.g. 1 FRONT + 2 TRUNK)
+        const incomingZones = Array.isArray(item.pkgZones)
+          ? item.pkgZones
+          : new Array(Math.max(1, parseInt(item.packages, 10) || 1)).fill(item.zone || '');
+        syncStopPackages(existing, [...getPkgZones(existing), ...incomingZones.map((z) => z || '')]);
+        const existingNote = existing.note || '';
+        if (item.note && !existingNote.includes(item.note)) {
+          existing.note = existingNote ? `${existingNote} · ${item.note}` : item.note;
         }
-        if (item.note && !existing.note.includes(item.note)) {
-          existing.note = existing.note ? `${existing.note} · ${item.note}` : item.note;
-        }
+        actions.push({ type: 'merge', stopId: existing.id, before });
         merged++;
       }
       continue;
@@ -434,15 +520,20 @@ async function addStopsWithDuplicateCheck(newItems) {
       zone: item.zone || '',
       note: item.note || '',
       packages: Math.max(1, parseInt(item.packages, 10) || 1),
+      pkgZones: Array.isArray(item.pkgZones) ? item.pkgZones : undefined,
       done: false,
       lat: typeof item.lat === 'number' ? item.lat : undefined,
       lon: typeof item.lon === 'number' ? item.lon : undefined,
       geocodedQuery: item.geocodedQuery || undefined
     };
+    syncStopPackages(newStop);
     state.stops.push(newStop);
     newlyCreatedStops.push(newStop);
+    actions.push({ type: 'add', stopId: newStop.id });
     added++;
   }
+
+  if (actions.length > 0) lastAddActions = actions;
 
   // Start shift clock automatically when the first package is added to a new shift
   if ((startedEmpty || !state.shiftStartedAt) && state.stops.length > 0) {
@@ -454,6 +545,37 @@ async function addStopsWithDuplicateCheck(newItems) {
   renderAll();
   scheduleBackgroundGeocode(newlyCreatedStops);
   return { added, merged };
+}
+
+/**
+ * Reverse the most recent add exactly: remove a stop that was created, or take back
+ * the packages that were merged into an existing stop. Returns a short description.
+ */
+function undoLastAdd() {
+  if (!lastAddActions.length) return null;
+  const actions = lastAddActions;
+  lastAddActions = [];
+  const labels = [];
+  for (const action of [...actions].reverse()) {
+    const stop = state.stops.find((s) => s.id === action.stopId);
+    if (!stop) continue;
+    const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+    const label = `${disp.houseNumber} ${disp.streetName}`;
+    if (action.type === 'add') {
+      if (stop.done) continue; // never silently remove a delivered stop
+      state.stops = state.stops.filter((s) => s.id !== stop.id);
+      labels.push(`removed ${label}`);
+    } else if (action.type === 'merge') {
+      syncStopPackages(stop, action.before.pkgZones);
+      stop.note = action.before.note;
+      labels.push(`removed extra package from ${label}`);
+    }
+  }
+  if (state.stops.length === 0) state.shiftStartedAt = null;
+  ensureValidActiveStop();
+  saveState();
+  renderAll();
+  return labels.length ? labels.join(', ') : null;
 }
 
 function showToast(message, onUndo = null) {
@@ -612,7 +734,7 @@ function renderDriveHUD() {
           <span class="hud-next-eyebrow">${eyebrowText}</span>
           <div class="hud-next-badges">
             ${renderPkgBadge(next.packages || 1, true)}
-            ${next.zone ? `<span class="hud-next-zone-tag">${escapeHtml(next.zone)}</span>` : ''}
+            ${zoneSummary(next) ? `<span class="hud-next-zone-tag">${escapeHtml(zoneSummary(next))}</span>` : ''}
           </div>
         </div>
         <div class="hud-next-address">
@@ -622,7 +744,9 @@ function renderDriveHUD() {
     `;
   }
 
-  const zones = ['FRONT', 'BACK L', 'BACK R', 'BACK', 'TRUNK'];
+  const zones = CAR_ZONES;
+  const currentZoneCounts = new Map(zoneCounts(current).map((x) => [x.zone, x.count]));
+  const currentPkgCount = getPkgZones(current).length;
   const isWaze = state.navApp === 'waze';
   const shiftElapsedHtml = state.shiftStartedAt
     ? `<span id="hud-shift-elapsed">${escapeHtml(formatDuration(Date.now() - state.shiftStartedAt, { includeSeconds: false }))}</span> · `
@@ -651,7 +775,7 @@ function renderDriveHUD() {
       <!-- Compact Package Count ALWAYS first in the badge row -->
       <div class="hud-badges-row">
         ${renderPkgBadge(current.packages || 1, false)}
-        ${current.zone ? `<span class="hud-pill hud-pill-zone">${escapeHtml(current.zone)}</span>` : ''}
+        ${zoneSummary(current) ? `<span class="hud-pill hud-pill-zone">${escapeHtml(zoneSummary(current))}</span>` : ''}
         ${disp.unit ? `<span class="hud-pill">${escapeHtml(disp.unit)}</span>` : ''}
       </div>
 
@@ -660,8 +784,8 @@ function renderDriveHUD() {
 
       <div class="hud-zone-selector" aria-label="Car Location">
         ${zones.map((z) => `
-          <button class="zone-chip ${current.zone === z ? 'selected' : ''}" data-quick-zone="${z}" type="button">
-            ${z}
+          <button class="zone-chip ${currentZoneCounts.has(z) ? 'selected' : ''}" data-quick-zone="${z}" type="button">
+            ${z}${currentPkgCount > 1 && (currentZoneCounts.get(z) || 0) > 1 ? `<span class="zone-chip-count">${currentZoneCounts.get(z)}</span>` : ''}
           </button>
         `).join('')}
       </div>
@@ -694,7 +818,21 @@ function renderDriveHUD() {
   container.querySelectorAll('[data-quick-zone]').forEach((chip) => {
     chip.addEventListener('click', () => {
       const z = chip.dataset.quickZone;
-      current.zone = current.zone === z ? '' : z;
+      const pkgZones = getPkgZones(current);
+      if (pkgZones.length === 1) {
+        // Single package: tap toggles its zone, as before
+        syncStopPackages(current, [pkgZones[0] === z ? '' : z]);
+      } else {
+        // Several packages: each tap places the next unplaced package in this zone.
+        // Once all are placed, open the editor to move them around.
+        const firstUnplaced = pkgZones.indexOf('');
+        if (firstUnplaced === -1) {
+          openEditModal(current.id);
+          return;
+        }
+        pkgZones[firstUnplaced] = z;
+        syncStopPackages(current, pkgZones);
+      }
       saveState();
       renderAll();
     });
@@ -823,7 +961,7 @@ function renderStopsView() {
             <div class="stop-row-addr">${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}</div>
             <div class="stop-row-sub">
               ${renderPkgBadge(stop.packages || 1, true)}
-              ${stop.zone ? `<span style="color:var(--zone-amber); font-weight:700;">${escapeHtml(stop.zone)}</span>` : ''}
+              ${zoneSummary(stop) ? `<span style="color:var(--zone-amber); font-weight:700;">${escapeHtml(zoneSummary(stop))}</span>` : ''}
               ${disp.unit ? `<span>${escapeHtml(disp.unit)}</span>` : ''}
               ${stop.note ? `<span>· ${escapeHtml(stop.note)}</span>` : ''}
               ${stop.done && typeof stop.splitMs === 'number' ? `<span class="log-split-pill">+${escapeHtml(formatDuration(stop.splitMs))}</span>` : ''}
@@ -1201,7 +1339,7 @@ function initOrUpdateMap() {
     popupDiv.innerHTML = `
       <div style="font-weight:800; font-size:0.98rem; margin-bottom:4px;">#${idx + 1}: ${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}</div>
       <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">
-        ${stop.packages || 1} pkg${(stop.packages || 1) > 1 ? 's' : ''}${stop.zone ? ` · ${escapeHtml(stop.zone)}` : ''}
+        ${stop.packages || 1} pkg${(stop.packages || 1) > 1 ? 's' : ''}${zoneSummary(stop) ? ` · ${escapeHtml(zoneSummary(stop))}` : ''}
       </div>
       <div style="display:flex; gap:6px; margin-top:6px;">
         <button id="pop-hud-btn" style="padding:6px 10px; border-radius:0; border:none; background:#0ea5e9; color:#04131d; font-weight:800; cursor:pointer;">Show in Drive</button>
@@ -1321,10 +1459,10 @@ function renderShiftLogs() {
                         <strong style="color:${s.done ? 'var(--done-green)' : 'var(--zone-amber)'}; margin-right:5px;">${s.done ? '✓' : '○'}</strong>
                         ${idx + 1}. ${escapeHtml(d.houseNumber)} ${escapeHtml(d.streetName)}${d.unit ? ' ' + escapeHtml(d.unit) : ''}
                       </div>
-                      ${(delivClock || s.zone) ? `
+                      ${(delivClock || zoneSummary(s)) ? `
                         <div style="display:flex; gap:6px; align-items:center; margin-top:2px; padding-left:16px;">
                           ${delivClock ? `<span class="log-clock-text">Delivered ${escapeHtml(delivClock)}</span>` : ''}
-                          ${s.zone ? `<span style="font-size:0.72rem; color:var(--zone-amber); font-weight:700;">${escapeHtml(s.zone)}</span>` : ''}
+                          ${zoneSummary(s) ? `<span style="font-size:0.72rem; color:var(--zone-amber); font-weight:700;">${escapeHtml(zoneSummary(s))}</span>` : ''}
                         </div>
                       ` : ''}
                     </div>
@@ -1362,7 +1500,7 @@ function renderShiftLogs() {
       });
       if (!ok) return;
       state.shiftLogs = state.shiftLogs.filter((l) => l.id !== btn.dataset.deleteLog);
-      saveState();
+      saveLogs();
       renderShiftLogs();
     });
   });
@@ -1438,6 +1576,7 @@ async function handleNewShiftClick() {
     stops: state.stops.map((s) => ({
       rawAddress: s.rawAddress,
       zone: s.zone || '',
+      pkgZones: getPkgZones(s),
       note: s.note || '',
       packages: s.packages || 1,
       done: Boolean(s.done),
@@ -1455,6 +1594,8 @@ async function handleNewShiftClick() {
   state.shiftStartedAt = null;
   state.activeStopId = null;
   state.previousOrderSnapshot = null;
+  lastAddActions = [];
+  saveLogs();
   saveState();
   renderAll();
   showToast('Shift saved to Log — ready for new shift');
@@ -1500,42 +1641,84 @@ function openEditModal(stopId) {
   if (!stop) return;
   modalMode = 'edit';
   editingStopId = stopId;
-  editingZoneValue = stop.zone || '';
-  editingPkgCount = Math.max(1, parseInt(stop.packages, 10) || 1);
+  editingPkgZones = getPkgZones(stop);
 
   document.getElementById('edit-modal-title').textContent = 'Edit Stop';
   document.getElementById('edit-addr-input').value = stop.rawAddress;
   document.getElementById('edit-note-input').value = stop.note || '';
-  document.getElementById('pkg-count-val').textContent = String(editingPkgCount);
   document.getElementById('edit-delete-btn').textContent = 'Delete';
   document.getElementById('edit-save-btn').textContent = 'Save';
 
-  syncEditZoneChips();
+  renderEditPackageZones();
   document.getElementById('edit-modal').classList.add('open');
 }
 
 function openVerifyAddModal(parsedItem, resumeVoiceAfter = false) {
   modalMode = 'confirm-add';
   editingStopId = null;
-  editingZoneValue = parsedItem.zone || '';
-  editingPkgCount = Math.max(1, parseInt(parsedItem.packages, 10) || 1);
+  editingPkgZones = Array.isArray(parsedItem.pkgZones)
+    ? parsedItem.pkgZones.slice()
+    : new Array(Math.max(1, parseInt(parsedItem.packages, 10) || 1)).fill(parsedItem.zone || '');
   confirmAddResumeVoice = resumeVoiceAfter;
 
   document.getElementById('edit-modal-title').textContent = 'Confirm Stop';
   document.getElementById('edit-addr-input').value = parsedItem.rawAddress || '';
   document.getElementById('edit-note-input').value = parsedItem.note || '';
-  document.getElementById('pkg-count-val').textContent = String(editingPkgCount);
   document.getElementById('edit-delete-btn').textContent = 'Cancel';
   document.getElementById('edit-save-btn').textContent = 'Add Stop';
 
-  syncEditZoneChips();
+  renderEditPackageZones();
   document.getElementById('edit-modal').classList.add('open');
 }
 
 function syncEditZoneChips() {
   document.querySelectorAll('[data-edit-zone]').forEach((btn) => {
-    btn.classList.toggle('selected', btn.dataset.editZone === editingZoneValue);
+    btn.classList.toggle('selected', btn.dataset.editZone === (editingPkgZones[0] || ''));
   });
+}
+
+/**
+ * One package: the familiar chip row. Several packages: one row per package with its own
+ * zone picker, so e.g. package 1 can be FRONT and packages 2–3 TRUNK.
+ */
+function renderEditPackageZones() {
+  document.getElementById('pkg-count-val').textContent = String(editingPkgZones.length);
+  const chipRow = document.getElementById('edit-zone-row');
+  const list = document.getElementById('edit-pkg-zone-list');
+  if (!chipRow || !list) return;
+
+  if (editingPkgZones.length <= 1) {
+    chipRow.style.display = '';
+    list.style.display = 'none';
+    list.innerHTML = '';
+    syncEditZoneChips();
+    return;
+  }
+
+  chipRow.style.display = 'none';
+  list.style.display = 'flex';
+  const options = ['', ...CAR_ZONES];
+  list.innerHTML = editingPkgZones
+    .map((zone, i) => `
+      <label class="pkg-zone-item">
+        <span class="pkg-zone-label">Package ${i + 1}</span>
+        <select class="select-input pkg-zone-select" data-pkg-zone-index="${i}">
+          ${options.map((z) => `<option value="${escapeHtml(z)}" ${z === zone ? 'selected' : ''}>${z ? escapeHtml(z) : 'Not placed'}</option>`).join('')}
+          ${zone && !options.includes(zone) ? `<option value="${escapeHtml(zone)}" selected>${escapeHtml(zone)}</option>` : ''}
+        </select>
+      </label>
+    `)
+    .join('');
+  list.querySelectorAll('[data-pkg-zone-index]').forEach((sel) => {
+    sel.addEventListener('change', () => {
+      editingPkgZones[parseInt(sel.dataset.pkgZoneIndex, 10)] = sel.value;
+    });
+  });
+}
+
+function resizeEditingPackages(count) {
+  editingPkgZones = setStopPackageCount({ pkgZones: editingPkgZones.slice(), packages: editingPkgZones.length }, count).pkgZones;
+  renderEditPackageZones();
 }
 
 function closeEditModal(shouldResumeVoice = false) {
@@ -1667,14 +1850,8 @@ function initApp() {
       }
     },
     onUndoLast: () => {
-      if (state.stops.length > 0) {
-        const removed = state.stops.pop();
-        if (state.stops.length === 0) state.shiftStartedAt = null;
-        ensureValidActiveStop();
-        saveState();
-        renderAll();
-        showToast(`Removed ${removed.rawAddress}`);
-      }
+      const result = undoLastAdd();
+      showToast(result ? `Undo: ${result}` : 'Nothing to undo');
     },
     onInterim: (interim) => {
       if (voiceBtnText && voiceLoaderInstance?.active) {
@@ -1926,18 +2103,16 @@ function initApp() {
 
   document.querySelectorAll('[data-edit-zone]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      editingZoneValue = btn.dataset.editZone;
+      editingPkgZones[0] = btn.dataset.editZone;
       syncEditZoneChips();
     });
   });
 
   document.getElementById('pkg-dec-btn')?.addEventListener('click', () => {
-    editingPkgCount = Math.max(1, editingPkgCount - 1);
-    document.getElementById('pkg-count-val').textContent = String(editingPkgCount);
+    resizeEditingPackages(editingPkgZones.length - 1);
   });
   document.getElementById('pkg-inc-btn')?.addEventListener('click', () => {
-    editingPkgCount = Math.min(99, editingPkgCount + 1);
-    document.getElementById('pkg-count-val').textContent = String(editingPkgCount);
+    resizeEditingPackages(editingPkgZones.length + 1);
   });
 
   document.getElementById('edit-save-btn')?.addEventListener('click', async () => {
@@ -1952,7 +2127,13 @@ function initApp() {
       const shouldResume = confirmAddResumeVoice;
       closeEditModal(false);
       const { added, merged } = await addStopsWithDuplicateCheck([
-        { rawAddress: newAddr, zone: editingZoneValue, note: newNote, packages: editingPkgCount }
+        {
+          rawAddress: newAddr,
+          zone: editingPkgZones.find(Boolean) || '',
+          pkgZones: editingPkgZones.slice(),
+          note: newNote,
+          packages: editingPkgZones.length
+        }
       ]);
       if (added > 0 || merged > 0) {
         playFeedbackTone('add');
@@ -1978,8 +2159,7 @@ function initApp() {
       stop.rawAddress = newAddr;
     }
     stop.note = newNote;
-    stop.zone = editingZoneValue;
-    stop.packages = editingPkgCount;
+    syncStopPackages(stop, editingPkgZones.slice());
 
     saveState();
     renderAll();
