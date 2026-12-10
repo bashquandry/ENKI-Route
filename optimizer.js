@@ -1,7 +1,7 @@
 // Unified Shared Geocoder (US Census TIGER/Line + Parallel Photon + Serialized Bounded Nominatim)
 // with Hard Timeouts, In-Flight Deduplication, 2-Stage GPS Lock, and Street-Grouped / Closest-First Optimizer
 
-import { buildFullAddressQuery, parseDisplayAddress, stripUnitDesignators } from './address-utils.js';
+import { buildFullAddressQuery, parseDisplayAddress, stripUnitDesignators, streetGroupKey } from './address-utils.js';
 
 const US_STATE_ABBREV_BY_NAME = {
   alabama: 'AL', alaska: 'AK', arizona: 'AZ', arkansas: 'AR', california: 'CA',
@@ -463,150 +463,226 @@ async function buildTravelCostMatrix(points) {
   return matrix;
 }
 
+/* ==========================================
+   ROUTE PLANNING
+   Stops on the same street are grouped into "runs" (split wherever neighbouring stops are far
+   apart, so a long road becomes several runs). Each run is driven end to end, and the solver
+   knows both ends: it decides which end to enter, and measures travel from the end you leave.
+   ========================================== */
+
+const RUN_GAP_KM = 0.4; // start a new run when consecutive stops on a street are further apart than this
+const DEFAULT_SPEED_KMH = 40;
+const ROAD_FACTOR = 1.35;
+const MIN_SECONDS_BETWEEN_SAME_STREET_STOPS = 35;
+const SEARCH_TIME_BUDGET_MS = 2500;
+
+function fallbackSeconds(a, b) {
+  return ((haversineKm(a.lat, a.lon, b.lat, b.lon) * ROAD_FACTOR) / DEFAULT_SPEED_KMH) * 3600;
+}
+
+/** Order points along the direction they mostly spread in (works for straight and gently curving streets). */
+function sortAlongStreet(entries) {
+  if (entries.length <= 1) return entries;
+  const lat0 = entries.reduce((s, e) => s + e.stop.lat, 0) / entries.length;
+  const lon0 = entries.reduce((s, e) => s + e.stop.lon, 0) / entries.length;
+  const kx = Math.cos((lat0 * Math.PI) / 180) * 111320;
+  const ky = 110540;
+  const pts = entries.map((e) => ({ e, x: (e.stop.lon - lon0) * kx, y: (e.stop.lat - lat0) * ky }));
+  let sxx = 0, syy = 0, sxy = 0;
+  for (const p of pts) {
+    sxx += p.x * p.x;
+    syy += p.y * p.y;
+    sxy += p.x * p.y;
+  }
+  const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  const c = Math.cos(theta);
+  const s = Math.sin(theta);
+  return pts
+    .map((p) => ({ ...p, t: p.x * c + p.y * s }))
+    .sort((a, b) => (Math.abs(a.t - b.t) > 1 ? a.t - b.t : a.e.houseNum - b.e.houseNum))
+    .map((p) => p.e);
+}
+
 /**
- * Solve TSP (fixed start node 0 -> visit nodes 1..N-1) using Nearest-Neighbor + 2-Opt.
- * When `lockClosestFirst` is true, node 1 (the closest stop/street to your origin!) stays locked in
- * position #1 so global 2-Opt never buries an address 1 minute away from you into the middle of the list!
+ * Build street runs. With groupStreets off, every stop is its own run.
+ * Each run: { stops: [...in driving order], first, last }.
  */
-function solveTSP(costMatrix, { roundTrip = false, lockClosestFirst = true } = {}) {
-  const n = costMatrix.length;
-  if (n <= 2) {
-    return Array.from({ length: n - 1 }, (_, i) => i + 1);
+export function buildStreetRuns(locatedStops, { groupStreets = true } = {}) {
+  if (!groupStreets) {
+    return locatedStops.map((stop) => ({ stops: [stop], first: stop, last: stop }));
   }
 
-  const visited = new Array(n).fill(false);
-  visited[0] = true;
-  const tour = [0];
+  const byKey = new Map();
+  const loose = [];
+  for (const stop of locatedStops) {
+    const key = streetGroupKey(stop.rawAddress);
+    const houseNum = parseDisplayAddress(stop.rawAddress, '').numericHouseVal;
+    if (!key) {
+      loose.push(stop);
+      continue;
+    }
+    if (!byKey.has(key.core)) byKey.set(key.core, []);
+    byKey.get(key.core).push({ stop, houseNum, suffix: key.suffix });
+  }
 
-  for (let step = 1; step < n; step++) {
-    const curr = tour[tour.length - 1];
-    let bestNext = -1;
-    let bestCost = Infinity;
-    for (let cand = 1; cand < n; cand++) {
-      if (!visited[cand] && costMatrix[curr][cand] < bestCost) {
-        bestCost = costMatrix[curr][cand];
-        bestNext = cand;
+  const runs = [];
+  for (const entries of byKey.values()) {
+    // "Florentine" (no suffix said) joins "Florentine Rd"; "Florentine Rd" and "Florentine Ct" stay apart.
+    const suffixes = [...new Set(entries.map((e) => e.suffix).filter(Boolean))];
+    const bySuffix = new Map();
+    for (const e of entries) {
+      const sfx = e.suffix || (suffixes.length === 1 ? suffixes[0] : '');
+      if (!bySuffix.has(sfx)) bySuffix.set(sfx, []);
+      bySuffix.get(sfx).push(e);
+    }
+
+    for (const streetEntries of bySuffix.values()) {
+      const ordered = sortAlongStreet(streetEntries);
+      let current = [];
+      for (const e of ordered) {
+        const prev = current[current.length - 1];
+        if (prev && haversineKm(prev.lat, prev.lon, e.stop.lat, e.stop.lon) > RUN_GAP_KM) {
+          runs.push(current);
+          current = [];
+        }
+        current.push(e.stop);
       }
+      if (current.length) runs.push(current);
     }
-    visited[bestNext] = true;
-    tour.push(bestNext);
   }
+  for (const stop of loose) runs.push([stop]);
 
-  const pathCost = (arr) => {
+  return runs.map((stops) => ({ stops, first: stops[0], last: stops[stops.length - 1] }));
+}
+
+/** Seconds spent driving within a run (first to last stop). */
+function runInternalSeconds(run) {
+  let total = 0;
+  for (let i = 1; i < run.stops.length; i++) {
+    total += Math.max(MIN_SECONDS_BETWEEN_SAME_STREET_STOPS, fallbackSeconds(run.stops[i - 1], run.stops[i]));
+  }
+  return total;
+}
+
+/**
+ * Order runs and choose which end of each to enter.
+ * matrix: travel seconds between points [origin, run0.first, run0.last, run1.first, run1.last, ...].
+ * Starts from nearest-neighbour, then improves with segment reversal (2-opt) and, when
+ * `tighten` is on, by moving single runs or short chains of 1–3 runs to better positions.
+ * Returns [{ run: index, reversed: bool }] in driving order.
+ */
+export function planRunOrder(matrix, runCount, {
+  roundTrip = false,
+  lockFirst = false,
+  forcedFirstRun = null,
+  tighten = true,
+  timeBudgetMs = SEARCH_TIME_BUDGET_MS
+} = {}) {
+  if (runCount === 0) return [];
+  const entryOf = (it) => 1 + it.run * 2 + (it.reversed ? 1 : 0);
+  const exitOf = (it) => 1 + it.run * 2 + (it.reversed ? 0 : 1);
+  const routeCost = (seq) => {
     let total = 0;
-    for (let k = 0; k < arr.length - 1; k++) {
-      total += costMatrix[arr[k]][arr[k + 1]];
+    let at = 0;
+    for (const it of seq) {
+      total += matrix[at][entryOf(it)];
+      at = exitOf(it);
     }
-    if (roundTrip && arr.length > 1) {
-      total += costMatrix[arr[arr.length - 1]][0];
-    }
+    if (roundTrip) total += matrix[at][0];
     return total;
   };
 
-  // If lockClosestFirst is ON, tour[1] (the closest stop to node 0!) stays locked at index 1, and 2-Opt optimizes [2..n-1]
-  const startSwapIdx = lockClosestFirst ? 2 : 1;
-  if (startSwapIdx >= n - 1) {
-    return tour.slice(1);
+  // 1. Nearest-neighbour construction
+  const used = new Array(runCount).fill(false);
+  const seq = [];
+  let at = 0;
+  if (forcedFirstRun !== null && forcedFirstRun >= 0 && forcedFirstRun < runCount) {
+    const reversed = matrix[0][1 + forcedFirstRun * 2 + 1] < matrix[0][1 + forcedFirstRun * 2];
+    seq.push({ run: forcedFirstRun, reversed });
+    used[forcedFirstRun] = true;
+    at = exitOf(seq[0]);
+  }
+  while (seq.length < runCount) {
+    let best = null;
+    let bestCost = Infinity;
+    for (let r = 0; r < runCount; r++) {
+      if (used[r]) continue;
+      for (const reversed of [false, true]) {
+        const c = matrix[at][1 + r * 2 + (reversed ? 1 : 0)];
+        if (c < bestCost) {
+          bestCost = c;
+          best = { run: r, reversed };
+        }
+      }
+    }
+    used[best.run] = true;
+    seq.push(best);
+    at = exitOf(best);
   }
 
-  let improved = true;
-  let iterations = 0;
-  let bestCost = pathCost(tour);
+  const fixed = lockFirst || forcedFirstRun !== null ? 1 : 0;
+  if (seq.length - fixed < 1) return seq;
 
-  while (improved && iterations < 300) {
+  // 2. Local search
+  const flip = (it) => ({ run: it.run, reversed: !it.reversed });
+  const deadline = Date.now() + timeBudgetMs;
+  let tour = seq;
+  let bestCost = routeCost(tour);
+  const EPS = 0.5; // seconds
+  let improved = true;
+
+  while (improved && Date.now() < deadline) {
     improved = false;
-    iterations++;
-    for (let i = startSwapIdx; i < n - 1; i++) {
-      for (let k = i + 1; k < n; k++) {
-        const candidate = [
-          ...tour.slice(0, i),
-          ...tour.slice(i, k + 1).reverse(),
-          ...tour.slice(k + 1)
-        ];
-        const candCost = pathCost(candidate);
-        if (candCost + 0.01 < bestCost) {
-          tour.splice(0, tour.length, ...candidate);
-          bestCost = candCost;
+
+    // 2-opt: reverse a stretch of the route (each run in it is then driven the other way)
+    for (let i = fixed; i < tour.length && Date.now() < deadline; i++) {
+      for (let k = i; k < tour.length; k++) {
+        const cand = [...tour.slice(0, i), ...tour.slice(i, k + 1).reverse().map(flip), ...tour.slice(k + 1)];
+        const c = routeCost(cand);
+        if (c + EPS < bestCost) {
+          tour = cand;
+          bestCost = c;
+          improved = true;
+        }
+      }
+    }
+
+    if (!tighten) continue;
+
+    // Tighten Route: move 1–3 consecutive runs to the best other position, either direction
+    for (let len = 1; len <= 3; len++) {
+      for (let i = fixed; i + len <= tour.length && Date.now() < deadline; i++) {
+        const segment = tour.slice(i, i + len);
+        const rest = [...tour.slice(0, i), ...tour.slice(i + len)];
+        const options = [segment, segment.slice().reverse().map(flip)];
+        let bestHere = null;
+        for (let j = fixed; j <= rest.length; j++) {
+          for (const seg of options) {
+            if (j === i && seg === segment) continue;
+            const cand = [...rest.slice(0, j), ...seg, ...rest.slice(j)];
+            const c = routeCost(cand);
+            if (c + EPS < bestCost) {
+              bestCost = c;
+              bestHere = cand;
+            }
+          }
+        }
+        if (bestHere) {
+          tour = bestHere;
           improved = true;
         }
       }
     }
   }
 
-  return tour.slice(1);
-}
-
-/**
- * Cluster stops on the same street (within 2.2 km of each other), sorted sequentially by house number.
- */
-function buildStreetClusters(locatedStops, areaLabel) {
-  const clusters = [];
-
-  for (const stop of locatedStops) {
-    const disp = parseDisplayAddress(stop.rawAddress, areaLabel);
-    const streetKey = disp.normalizedStreet;
-
-    let matchedCluster = null;
-    if (streetKey && streetKey.length >= 3) {
-      for (const c of clusters) {
-        if (
-          c.streetKey === streetKey &&
-          haversineKm(c.lat, c.lon, stop.lat, stop.lon) <= 2.2
-        ) {
-          matchedCluster = c;
-          break;
-        }
-      }
-    }
-
-    if (matchedCluster) {
-      matchedCluster.stops.push({ stop, houseNum: disp.numericHouseVal });
-      const count = matchedCluster.stops.length;
-      matchedCluster.lat = matchedCluster.stops.reduce((s, x) => s + x.stop.lat, 0) / count;
-      matchedCluster.lon = matchedCluster.stops.reduce((s, x) => s + x.stop.lon, 0) / count;
-    } else {
-      clusters.push({
-        streetKey,
-        lat: stop.lat,
-        lon: stop.lon,
-        stops: [{ stop, houseNum: disp.numericHouseVal }]
-      });
-    }
-  }
-
-  for (const c of clusters) {
-    if (c.stops.length > 1) {
-      c.stops.sort((a, b) => a.houseNum - b.houseNum);
-    }
-  }
-
-  return clusters;
-}
-
-/**
- * Representative coordinate of a street cluster closest to a reference point (e.g. driver's current GPS),
- * so long streets right next to you are measured by their closest entry house rather than their midpoint!
- */
-function getClusterAnchorPoint(cluster, refCoords) {
-  if (!refCoords || cluster.stops.length <= 1) {
-    return { lat: cluster.lat, lon: cluster.lon };
-  }
-  let closest = cluster.stops[0].stop;
-  let minKm = Infinity;
-  for (const entry of cluster.stops) {
-    const d = haversineKm(refCoords.lat, refCoords.lon, entry.stop.lat, entry.stop.lon);
-    if (d < minKm) {
-      minKm = d;
-      closest = entry.stop;
-    }
-  }
-  return { lat: closest.lat, lon: closest.lon };
+  return tour;
 }
 
 /**
  * Optimize remaining undelivered stops using configurable options:
- * - groupStreets: keep stops on the same street block consecutive (default: true)
- * - lockClosestFirst: always start at the closest stop to your origin before optimizing outward (default: true)
+ * - groupStreets: drive stops on the same stretch of street together (default: true)
+ * - lockClosestFirst: keep the first stop picked from your position fixed (default: true)
+ * - tighten: Tighten Route pass — move stops/short chains to better spots (default: true)
  * - startFrom: 'gps' | 'first' (default: 'gps')
  * - roundTrip: finish at last stop vs loop back to start (default: false)
  */
@@ -617,6 +693,7 @@ export async function optimizeRemainingStops(
     startCoords = null,
     groupStreets = true,
     lockClosestFirst = true,
+    tighten = true,
     startFrom = 'gps',
     roundTrip = false,
     onStatus
@@ -634,7 +711,7 @@ export async function optimizeRemainingStops(
     };
   }
 
-  // Only geocode stops that don't already have valid coordinates (reuses background-geocoded coordinates instantly!)
+  // Only geocode stops that don't already have valid coordinates (reuses background-geocoded coordinates)
   const missingGeocode = pendingStops.filter((s) => !hasValidStopCoordinates(s, areaLabel));
   if (missingGeocode.length > 0) {
     onStatus?.(`Locating ${missingGeocode.length} stop${missingGeocode.length > 1 ? 's' : ''}...`);
@@ -661,80 +738,53 @@ export async function optimizeRemainingStops(
   onStatus?.('Computing optimal route...');
 
   const useGpsAnchor = startFrom === 'gps' && startCoords && typeof startCoords.lat === 'number';
-  let orderedLocated = [];
-  let totalSeconds = 0;
+  const runs = buildStreetRuns(located, { groupStreets });
 
-  if (groupStreets) {
-    const clusters = buildStreetClusters(located, areaLabel);
-    let orderedClusters = [];
-    let prevCoord = null;
-
-    if (useGpsAnchor) {
-      const originPt = { lat: startCoords.lat, lon: startCoords.lon };
-      const clusterPts = clusters.map((c) => getClusterAnchorPoint(c, originPt));
-      const points = [originPt, ...clusterPts];
-      const matrix = await buildTravelCostMatrix(points);
-      const orderIndices = solveTSP(matrix, { roundTrip, lockClosestFirst });
-      orderedClusters = orderIndices.map((idx) => clusters[idx - 1]);
-      let pIdx = 0;
-      for (const idx of orderIndices) {
-        totalSeconds += matrix[pIdx][idx];
-        pIdx = idx;
-      }
-      prevCoord = originPt;
-    } else {
-      const originPt = { lat: clusters[0].lat, lon: clusters[0].lon };
-      const clusterPts = clusters.map((c) => getClusterAnchorPoint(c, originPt));
-      const matrix = await buildTravelCostMatrix(clusterPts);
-      // When anchored at cluster[0], cluster[0] IS node 0 (fixed first), so unlock 2-Opt on remaining clusters
-      const restIndices = solveTSP(matrix, { roundTrip, lockClosestFirst: false });
-      orderedClusters = [clusters[0], ...restIndices.map((idx) => clusters[idx])];
-      let pIdx = 0;
-      for (const idx of restIndices) {
-        totalSeconds += matrix[pIdx][idx];
-        pIdx = idx;
-      }
-      prevCoord = originPt;
-    }
-
-    for (const c of orderedClusters) {
-      let items = c.stops.map((x) => x.stop);
-      if (items.length > 1 && prevCoord) {
-        const firstStop = items[0];
-        const lastStop = items[items.length - 1];
-        const distToFirst = haversineKm(prevCoord.lat, prevCoord.lon, firstStop.lat, firstStop.lon);
-        const distToLast = haversineKm(prevCoord.lat, prevCoord.lon, lastStop.lat, lastStop.lon);
-        if (distToLast + 0.02 < distToFirst) {
-          items = [...items].reverse();
-        }
-        totalSeconds += (items.length - 1) * 35;
-      }
-      orderedLocated.push(...items);
-      const tail = items[items.length - 1];
-      prevCoord = { lat: tail.lat, lon: tail.lon };
-    }
+  let origin;
+  let forcedFirstRun = null;
+  if (useGpsAnchor) {
+    origin = { lat: startCoords.lat, lon: startCoords.lon };
   } else {
-    if (useGpsAnchor) {
-      const points = [{ lat: startCoords.lat, lon: startCoords.lon }, ...located];
-      const matrix = await buildTravelCostMatrix(points);
-      const orderIndices = solveTSP(matrix, { roundTrip, lockClosestFirst });
-      orderedLocated = orderIndices.map((idx) => located[idx - 1]);
-      let prev = 0;
-      for (const idx of orderIndices) {
-        totalSeconds += matrix[prev][idx];
-        prev = idx;
-      }
-    } else {
-      const points = [...located];
-      const matrix = await buildTravelCostMatrix(points);
-      const restIndices = solveTSP(matrix, { roundTrip, lockClosestFirst: false });
-      orderedLocated = [located[0], ...restIndices.map((idx) => located[idx])];
-      let prev = 0;
-      for (const idx of restIndices) {
-        totalSeconds += matrix[prev][idx];
-        prev = idx;
-      }
+    // Start from the first stop in the current list
+    const firstStop = located[0];
+    origin = { lat: firstStop.lat, lon: firstStop.lon };
+    forcedFirstRun = runs.findIndex((r) => r.stops.includes(firstStop));
+  }
+
+  // Ask for road times only between distinct points (a one-stop run's two ends are the same
+  // point), which keeps more routes under the road-time service's size limit; then expand to
+  // the [origin, run0.first, run0.last, ...] layout the planner uses.
+  const uniquePoints = [origin];
+  const indexOfStop = new Map();
+  const pointIndex = (stop) => {
+    if (!indexOfStop.has(stop)) {
+      indexOfStop.set(stop, uniquePoints.length);
+      uniquePoints.push(stop);
     }
+    return indexOfStop.get(stop);
+  };
+  const layout = [0];
+  for (const run of runs) layout.push(pointIndex(run.first), pointIndex(run.last));
+  const uniqueMatrix = await buildTravelCostMatrix(uniquePoints);
+  const matrix = layout.map((i) => layout.map((j) => uniqueMatrix[i][j]));
+
+  if (tighten) onStatus?.('Tightening route...');
+  const order = planRunOrder(matrix, runs.length, {
+    roundTrip,
+    lockFirst: useGpsAnchor && lockClosestFirst,
+    forcedFirstRun,
+    tighten
+  });
+
+  const orderedLocated = [];
+  let totalSeconds = 0;
+  let at = 0;
+  for (const { run, reversed } of order) {
+    const r = runs[run];
+    totalSeconds += matrix[at][1 + run * 2 + (reversed ? 1 : 0)];
+    totalSeconds += runInternalSeconds(r);
+    at = 1 + run * 2 + (reversed ? 0 : 1);
+    orderedLocated.push(...(reversed ? r.stops.slice().reverse() : r.stops));
   }
 
   return {
