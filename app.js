@@ -102,6 +102,10 @@ let leafletLayerGroup = null;
 let mapAutoPinInFlight = false;
 let voiceLoaderInstance = null;
 
+// App version shown on the start screen and in Settings.
+// Keep in step with CACHE_NAME in sw.js (enki-route-vN) on every release.
+const APP_VERSION = 17;
+
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
 }
@@ -329,6 +333,9 @@ async function requestWakeLock() {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     requestWakeLock();
+  } else {
+    // App went to the background (e.g. opened Maps/Waze): stop the mic.
+    stopVoiceListening();
   }
 });
 
@@ -624,7 +631,13 @@ function openBatchInMaps(stopsSlice) {
 /* ==========================================
    VIEW SWITCHING
    ========================================== */
+function stopVoiceListening() {
+  if (voiceLoaderInstance?.active) voiceLoaderInstance.stop();
+}
+
 function switchView(viewName, loaderSubTab = null) {
+  // Voice input only belongs on the Stops list: shut it off whenever we leave.
+  if (viewName !== 'stops') stopVoiceListening();
   state.currentView = viewName;
   document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
   document.getElementById(`view-${viewName}`)?.classList.add('active');
@@ -645,6 +658,7 @@ function switchView(viewName, loaderSubTab = null) {
 }
 
 function switchLoaderTab(tabName) {
+  if (tabName !== 'voice') stopVoiceListening();
   document.querySelectorAll('.seg-tab').forEach((t) => {
     t.classList.toggle('active', t.dataset.loader === tabName);
   });
@@ -682,6 +696,7 @@ function renderDriveHUD() {
         <footer class="hud-epigraph">
           <span class="hud-epigraph-quote">&ldquo;To strive, to seek, to find, and not to yield.&rdquo;</span>
           <span class="hud-epigraph-author">&mdash; Lord Alfred Tennyson</span>
+          <span class="app-version">ENKI Route v${APP_VERSION}</span>
         </footer>
       </div>
     `;
@@ -924,7 +939,8 @@ function renderStopsView() {
   if (batchBtn) {
     const n = Math.min(10, pending.length);
     const prefix = state.navApp === 'waze' ? 'Maps Batch' : 'Batch First';
-    batchBtn.textContent = n > 0 ? `${prefix} ${n} ↗` : `${prefix} 10 ↗`;
+    batchBtn.textContent = n > 0 ? `${prefix} ${n} ↗` : 'No Stops Left';
+    batchBtn.disabled = n === 0;
   }
 
   const heading = document.getElementById('stops-list-heading');
@@ -1729,7 +1745,7 @@ function closeEditModal(shouldResumeVoice = false) {
   editingStopId = null;
   confirmAddResumeVoice = false;
   document.getElementById('edit-modal').classList.remove('open');
-  if (resume && voiceLoaderInstance) {
+  if (resume && voiceLoaderInstance && state.currentView === 'stops') {
     setTimeout(() => voiceLoaderInstance.start(), 220);
   }
 }
@@ -1769,6 +1785,8 @@ function openSettingsModal() {
    INITIALIZATION & EVENT WIRING
    ========================================== */
 function initApp() {
+  const settingsVersion = document.getElementById('settings-version');
+  if (settingsVersion) settingsVersion.textContent = `ENKI Route v${APP_VERSION}`;
   loadState();
   applyTheme();
   renderAll();
