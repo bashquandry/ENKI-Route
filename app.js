@@ -7,6 +7,7 @@ import {
   buildCoordsNavUrl,
   parseBulkPastedAddresses,
   addressesLikelySame,
+  findDuplicateStopGroups,
   CAR_ZONES,
   getPkgZones,
   syncStopPackages,
@@ -106,7 +107,7 @@ let voiceLoaderInstance = null;
 
 // App version shown on the start screen and in Settings.
 // Keep in step with CACHE_NAME in sw.js (enki-route-vN) on every release.
-const APP_VERSION = 17;
+const APP_VERSION = 18;
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -363,7 +364,7 @@ function initPassiveGPSWatch() {
 /* ==========================================
    MODALS: CONFIRMATION & DUPLICATE PROMPT
    ========================================== */
-function openConfirmDialog({ title, message, confirmLabel = 'Confirm', danger = false }) {
+function openConfirmDialog({ title, message, confirmLabel = 'Confirm', cancelLabel = 'Cancel', danger = false }) {
   return new Promise((resolve) => {
     const modal = document.getElementById('confirm-modal');
     const titleEl = document.getElementById('confirm-modal-title');
@@ -374,6 +375,8 @@ function openConfirmDialog({ title, message, confirmLabel = 'Confirm', danger = 
     titleEl.textContent = title;
     descEl.textContent = message;
     okBtn.textContent = confirmLabel;
+    cancelBtn.textContent = cancelLabel;
+    descEl.style.whiteSpace = 'pre-line';
     okBtn.className = danger ? 'btn btn-danger-outline' : 'btn btn-primary';
     modal.classList.add('open');
 
@@ -418,6 +421,56 @@ function askDuplicateAddressDecision(existingStop, incomingItem) {
     yesBtn.addEventListener('click', onYes);
     noBtn.addEventListener('click', onNo);
   });
+}
+
+/**
+ * Before optimizing: find pending stops that are the same place and offer to merge them.
+ * The first stop in each group is kept; packages (with car zones) and notes are combined.
+ * Returns the number of extra stops removed (0 if none found or the user kept them separate).
+ */
+async function offerMergeDuplicateStops() {
+  const groups = findDuplicateStopGroups(getPendingStops());
+  if (groups.length === 0) return 0;
+
+  const lines = groups.map((group) => {
+    const disp = parseDisplayAddress(group[0].rawAddress, state.areaLabel);
+    const pkgs = group.reduce((sum, s) => sum + (s.packages || 1), 0);
+    return `• ${disp.houseNumber} ${disp.streetName}${disp.unit ? ' ' + disp.unit : ''} — ${group.length} stops, ${pkgs} pkg${pkgs > 1 ? 's' : ''}`;
+  });
+  const extra = groups.reduce((sum, g) => sum + g.length - 1, 0);
+
+  const ok = await openConfirmDialog({
+    title: groups.length === 1 ? 'Duplicate Address Found' : `${groups.length} Duplicate Addresses Found`,
+    message: `${lines.join('\n')}\n\n${groups.length === 1 ? 'Merge them into one stop?' : 'Merge each into one stop?'} Packages, car zones and notes are combined.`,
+    confirmLabel: 'Merge & Optimize',
+    cancelLabel: 'Keep Separate'
+  });
+  if (!ok) return 0;
+
+  const removeIds = new Set();
+  for (const group of groups) {
+    const [keep, ...rest] = group;
+    let zones = getPkgZones(keep);
+    let note = keep.note || '';
+    for (const dup of rest) {
+      zones = zones.concat(getPkgZones(dup));
+      if (dup.note && !note.includes(dup.note)) note = note ? `${note} · ${dup.note}` : dup.note;
+      if (typeof keep.lat !== 'number' && typeof dup.lat === 'number') {
+        keep.lat = dup.lat;
+        keep.lon = dup.lon;
+        keep.geocodedQuery = dup.geocodedQuery;
+      }
+      removeIds.add(dup.id);
+    }
+    syncStopPackages(keep, zones);
+    keep.note = note;
+  }
+  state.stops = state.stops.filter((s) => !removeIds.has(s.id));
+  lastAddActions = []; // voice "undo" must not point at a merged-away stop
+  ensureValidActiveStop();
+  saveState();
+  renderAll();
+  return extra;
 }
 
 /* ==========================================
@@ -2121,9 +2174,14 @@ function initApp() {
   const optStatus = document.getElementById('opt-status-label');
 
   optBtn?.addEventListener('click', async () => {
-    const pending = getPendingStops();
-    if (pending.length < 2) {
+    if (getPendingStops().length < 2) {
       showToast('Add at least 2 remaining stops to optimize');
+      return;
+    }
+
+    const mergedCount = await offerMergeDuplicateStops();
+    if (getPendingStops().length < 2) {
+      showToast(`Merged ${mergedCount} duplicate stop${mergedCount === 1 ? '' : 's'} — nothing left to optimize`);
       return;
     }
 
@@ -2181,7 +2239,8 @@ function initApp() {
         : `Optimized ${result.locatedCount} stops (~${result.estimatedDriveMinutes} min drive)`;
 
       if (optStatus) optStatus.textContent = `~${result.estimatedDriveMinutes}m drive`;
-      showToast(baseSummary + gpsWarning);
+      const mergeNote = mergedCount > 0 ? ` · merged ${mergedCount} duplicate${mergedCount === 1 ? '' : 's'}` : '';
+      showToast(baseSummary + mergeNote + gpsWarning);
     } catch (err) {
       showToast(err?.message || 'Optimization error');
     } finally {
