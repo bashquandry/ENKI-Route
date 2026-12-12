@@ -189,7 +189,13 @@ function loadState() {
     }
     if (typeof saved.shiftStartedAt === 'number') state.shiftStartedAt = saved.shiftStartedAt;
     if (saved.activeStopId) state.activeStopId = saved.activeStopId;
-    if (typeof saved.areaLabel === 'string') state.areaLabel = saved.areaLabel;
+    if (typeof saved.areaLabel === 'string') {
+      // Older versions could save the county as the city ("Yavapai County, AZ 86315"),
+      // which makes address lookups miss. Keep just "AZ 86315".
+      state.areaLabel = /\bcounty\b/i.test(saved.areaLabel)
+        ? saved.areaLabel.split(',').map((p) => p.trim()).filter((p) => p && !/\bcounty\b/i.test(p)).join(', ')
+        : saved.areaLabel;
+    }
     if (saved.gpsCoords) state.gpsCoords = saved.gpsCoords;
     if (saved.returnHub && typeof saved.returnHub.lat === 'number' && typeof saved.returnHub.lon === 'number') {
       state.returnHub = saved.returnHub;
