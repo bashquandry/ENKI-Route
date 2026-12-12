@@ -117,7 +117,7 @@ let voiceLoaderInstance = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.21';
+const APP_VERSION = '1.22';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -691,8 +691,9 @@ function showToast(message, onUndo = null) {
  * the phone ask which app to use; wrapping it in an intent that names the app's package
  * opens Google Maps or Waze directly (and falls back to the web link if it isn't installed).
  */
+// Google Maps links are opened as plain web links (as in v1.18): the intent form did nothing
+// on the driver's phone in v1.21. Waze's intent form works and stays.
 const ANDROID_NAV_PACKAGES = [
-  { prefix: 'https://www.google.com/maps', pkg: 'com.google.android.apps.maps' },
   { prefix: 'https://waze.com/ul', pkg: 'com.waze' }
 ];
 

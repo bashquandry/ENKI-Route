@@ -3,7 +3,7 @@
 A free, offline-capable Progressive Web App (PWA) for delivery drivers, built for an Android phone on a dash mount. Load your stops by voice while you load the car, put them in a good order, then drive the route from a big, high-contrast heads-up display.
 
 **Live app:** https://stupendous-kleicha-0e6276.netlify.app/
-**Current version:** v1.21
+**Current version:** v1.22
 
 ---
 
