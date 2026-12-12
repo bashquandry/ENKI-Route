@@ -1111,7 +1111,6 @@ function markCurrentDelivered() {
     ? Math.max(...priorDeliveredTimes)
     : (state.shiftStartedAt || now);
 
-  const prevStopId = current.id;
   current.done = true;
   current.deliveredAt = now;
   current.splitMs = Math.max(0, now - prevAnchor);
@@ -1123,17 +1122,8 @@ function markCurrentDelivered() {
   renderAll();
 
   const splitLabel = formatDuration(current.splitMs);
-  showToast(`Delivered ${parseDisplayAddress(current.rawAddress).houseNumber} (+${splitLabel})`, () => {
-    const target = state.stops.find((s) => s.id === prevStopId);
-    if (target) {
-      target.done = false;
-      delete target.deliveredAt;
-      delete target.splitMs;
-      state.activeStopId = target.id;
-      saveState();
-      renderAll();
-    }
-  });
+  // No Undo on the Drive screen: a delivered stop is put back from the Stops list (Undeliver).
+  showToast(`Delivered ${parseDisplayAddress(current.rawAddress).houseNumber} (+${splitLabel})`);
 }
 
 function stepActiveStop(delta) {
@@ -1231,7 +1221,7 @@ function renderStopsView() {
           </div>
           <div class="stop-row-actions">
             ${!stop.done && stop.addrCheck === 'review' ? `<button class="addr-check-chip" data-check-addr="${stop.id}" title="Address not confirmed — tap to check" type="button">⚠ Check</button>` : ''}
-            ${stop.done ? `<button class="mini-btn" data-reopen="${stop.id}" title="Mark Undelivered" type="button">↺</button>` : ''}
+            ${stop.done ? `<button class="undeliver-btn" data-reopen="${stop.id}" title="Put this stop back on the route" type="button">Undeliver</button>` : ''}
             <button class="mini-btn" data-edit="${stop.id}" title="Edit Stop" type="button">•••</button>
           </div>
         </div>
@@ -1280,6 +1270,7 @@ function renderStopsView() {
         ensureValidActiveStop();
         saveState();
         renderAll();
+        showToast(`Undelivered ${parseDisplayAddress(st.rawAddress).houseNumber} — back on the route`);
       }
     });
   });

@@ -14,7 +14,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Package count and car zones** on every stop: `FRONT`, `BACK L`, `BACK R`, `BACK`, `TRUNK`. A stop with several packages can have each one in a different zone (e.g. 1 FRONT + 2 TRUNK). Tap a zone chip on the HUD to place packages quickly.
 - **Up Next card** showing the following stop, with a **Same Street** highlight when it's on the same street as the current one.
 - **Progress strip:** compact icons for stop number (📍 3/21), stops left (⚑), packages left (📦) and a live shift timer (🕒).
-- **Delivered →** marks the stop done (with vibration and an **Undo** toast) and moves to the next one. **← Previous** steps back.
+- **Delivered →** marks the stop done (with vibration) and moves to the next one. To put a delivered stop back, use **Undeliver** on it in the Stops list. **← Previous** steps back.
 - **Screen Wake Lock** keeps the screen on while driving ("Awake" indicator in the header).
 - **Day / Night theme** toggle.
 - When every stop is done: **Save & Start New Shift**, and **Return to Hub ↗** if you saved a return hub.
@@ -47,7 +47,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Batch Next 10 ↗ / Batch First 10 ↗:** opens up to 10 stops as one chained Google Maps route.
 
 ### Stops, map and shift log
-- **Stops** tab: full list with package totals, edit (address, zones, package count, note), delete, mark undelivered, and drag to reorder.
+- **Stops** tab: full list with package totals, edit (address, zones, package count, note), delete, **Undeliver** a delivered stop, and drag to reorder.
 - **Preview** tab: map (Leaflet + OpenStreetMap) with numbered pins for every stop; each pin can open the stop in Maps/Waze or change its status. Stops at the same spot (units in one building, or street-only pins) share one pin labelled with all their numbers (e.g. `4,5` or `7+3`); street-only pins have a dashed yellow outline.
 - **New Shift** saves the finished route to the **Log** and clears it; **Reset Shift** clears without saving.
 - **Log** tab: one card per shift with date, time window, carrier, area, total time, average time between deliveries, delivered/incomplete counts and packages. **Details** shows each stop with its delivery time and split.

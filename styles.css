@@ -1835,3 +1835,14 @@ svg.icon {
 }
 .key-row { display: flex; gap: 8px; }
 .key-row .text-input { flex: 1; }
+
+.undeliver-btn {
+  border: 1px solid var(--done-green);
+  background: transparent;
+  color: var(--done-green);
+  font-weight: 800;
+  font-size: 0.72rem;
+  padding: 6px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
