@@ -28,8 +28,22 @@ import {
   reverseGeocodeArea,
   hasValidStopCoordinates,
   geocodeStopsBatch,
+  geocodeAreaCenter,
+  cleanAddressForGeocoder,
   optimizeRemainingStops
 } from './optimizer.js';
+
+import {
+  setGoogleMapsKey,
+  hasGoogleKey,
+  newSessionToken,
+  googleSuggest,
+  googlePlaceAddress,
+  composeStopAddress,
+  addressIdentity,
+  testGoogleKey,
+  checkAddress
+} from './address-lookup.js';
 
 const STORAGE_KEY = 'routehud_state_v1';
 // Shift logs live under their own key so the frequently-saved route state stays small,
@@ -90,6 +104,7 @@ const state = {
   optRoundTrip: false,
   useDirectIntent: false,
   geminiApiKey: '',
+  googleMapsKey: '',
   currentView: 'drive'
 };
 
@@ -117,7 +132,7 @@ let voiceLoaderInstance = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.23';
+const APP_VERSION = '1.24';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -205,6 +220,7 @@ function loadState() {
     if (typeof saved.optRoundTrip === 'boolean') state.optRoundTrip = saved.optRoundTrip;
     if (typeof saved.useDirectIntent === 'boolean') state.useDirectIntent = saved.useDirectIntent;
     if (typeof saved.geminiApiKey === 'string') state.geminiApiKey = saved.geminiApiKey;
+    if (typeof saved.googleMapsKey === 'string') state.googleMapsKey = saved.googleMapsKey;
   } catch {
     // ignore corrupt storage
   }
@@ -270,7 +286,8 @@ function saveState() {
         optStartFrom: state.optStartFrom,
         optRoundTrip: state.optRoundTrip,
         useDirectIntent: state.useDirectIntent,
-        geminiApiKey: state.geminiApiKey
+        geminiApiKey: state.geminiApiKey,
+        googleMapsKey: state.googleMapsKey
       })
     );
     setSaveWarning(null);
@@ -470,6 +487,8 @@ async function offerMergeDuplicateStops() {
         keep.lon = dup.lon;
         keep.geocodedQuery = dup.geocodedQuery;
         keep.geoPrecision = dup.geoPrecision;
+        keep.addrCheck = dup.addrCheck;
+        keep.addrSource = dup.addrSource;
       }
       removeIds.add(dup.id);
     }
@@ -515,12 +534,95 @@ function getActiveStopAndNext() {
   };
 }
 
+/* ==========================================
+   ADDRESS CHECK (free Census first, then Google with the key from Settings)
+   ========================================== */
+
+/** Best point to bias Google's suggestions toward: live GPS, else the route area's center. */
+async function addressBias() {
+  if (state.gpsCoords?.lat) return { lat: state.gpsCoords.lat, lon: state.gpsCoords.lon };
+  if (state.areaLabel) {
+    try {
+      const c = await geocodeAreaCenter(state.areaLabel);
+      if (c) return c;
+    } catch {
+      // no bias
+    }
+  }
+  return null;
+}
+
+/** Store a confirmed address and its exact position on a stop. */
+function applyConfirmedAddress(stop, { rawAddress, lat, lon, source }) {
+  if (rawAddress && rawAddress !== stop.rawAddress) stop.rawAddress = rawAddress;
+  stop.lat = lat;
+  stop.lon = lon;
+  stop.geoPrecision = 'house';
+  stop.geocodedQuery = cleanAddressForGeocoder(buildFullAddressQuery(stop, state.areaLabel));
+  stop.addrCheck = 'ok';
+  stop.addrSource = source;
+}
+
 /**
- * Silently geocode newly-added or edited stops in the background using the single shared geocoding engine,
- * so coordinates are already saved on each stop for both Optimize Route and Preview Map!
+ * Stops that still need their address checked. Stops already marked "Check address" are only
+ * looked up again when asked (e.g. a Google key was just added), so they don't use up lookups.
  */
-function scheduleBackgroundGeocode(targetStops) {
-  const toResolve = (targetStops || []).filter((s) => s && !hasValidStopCoordinates(s, state.areaLabel));
+function needsAddressCheck(stop, { recheck = false } = {}) {
+  if (!stop || stop.done || stop.addrCheck === 'ok') return false;
+  if (stop.addrCheck === 'review' && !recheck) return false;
+  return !(stop.geoPrecision === 'house' && hasValidStopCoordinates(stop, state.areaLabel));
+}
+
+let addressCheckInFlight = null;
+
+/**
+ * Check addresses: exact matches are pinned right away; the rest are marked "Check address"
+ * (the driver picks from Google's suggestions). Stops still get a best-effort free pin.
+ */
+async function checkStopAddresses(targetStops, { onProgress, recheck = false } = {}) {
+  const list = (targetStops || []).filter((st) => needsAddressCheck(st, { recheck }));
+  if (list.length === 0) return;
+  const bias = await addressBias();
+  let cursor = 0;
+  let done = 0;
+  const worker = async () => {
+    while (cursor < list.length) {
+      const stop = list[cursor++];
+      const before = stop.rawAddress;
+      const result = await checkAddress(stop.rawAddress, { areaLabel: state.areaLabel, bias });
+      // Skip if the driver edited the stop while we were looking it up
+      if (stop.rawAddress === before) {
+        if (result.status === 'exact') {
+          applyConfirmedAddress(stop, result);
+        } else {
+          stop.addrCheck = 'review';
+        }
+      }
+      done++;
+      onProgress?.(done, list.length);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, list.length) }, () => worker()));
+
+  // Free best-effort pins for anything not confirmed (street-level at best)
+  const stillMissing = list.filter((s) => s.addrCheck !== 'ok' && !hasValidStopCoordinates(s, state.areaLabel));
+  if (stillMissing.length > 0) {
+    await geocodeStopsBatch(stillMissing, {
+      areaLabel: state.areaLabel,
+      biasLat: bias?.lat ?? null,
+      biasLon: bias?.lon ?? null,
+      forceRefresh: false,
+      concurrency: 4
+    });
+  }
+}
+
+/**
+ * Check newly-added or edited stops in the background, so coordinates are already saved on
+ * each stop for Optimize Route, Preview Map and navigation.
+ */
+function scheduleBackgroundGeocode(targetStops, { recheck = false } = {}) {
+  const toResolve = (targetStops || []).filter((st) => needsAddressCheck(st, { recheck }));
   if (toResolve.length === 0) return;
 
   (async () => {
@@ -535,21 +637,16 @@ function scheduleBackgroundGeocode(targetStops) {
           // ignore silent background reverse lookup failure
         }
       }
-
-      await geocodeStopsBatch(toResolve, {
-        areaLabel: state.areaLabel,
-        biasLat: state.gpsCoords?.lat ?? null,
-        biasLon: state.gpsCoords?.lon ?? null,
-        forceRefresh: false,
-        concurrency: 4
-      });
+      if (addressCheckInFlight) await addressCheckInFlight.catch(() => {});
+      addressCheckInFlight = checkStopAddresses(toResolve, { recheck });
+      await addressCheckInFlight;
+      addressCheckInFlight = null;
 
       saveState();
-      if (state.currentView === 'map') {
-        initOrUpdateMap();
-      }
+      renderAll();
+      if (state.currentView === 'map') initOrUpdateMap();
     } catch {
-      // silent background helper
+      addressCheckInFlight = null;
     }
   })();
 }
@@ -605,7 +702,9 @@ async function addStopsWithDuplicateCheck(newItems) {
       lat: typeof item.lat === 'number' ? item.lat : undefined,
       lon: typeof item.lon === 'number' ? item.lon : undefined,
       geocodedQuery: item.geocodedQuery || undefined,
-      geoPrecision: item.geoPrecision || undefined
+      geoPrecision: item.geoPrecision || undefined,
+      addrCheck: item.addrCheck || undefined,
+      addrSource: item.addrSource || undefined
     };
     syncStopPackages(newStop);
     state.stops.push(newStop);
@@ -919,6 +1018,7 @@ function renderDriveHUD() {
         ${renderPkgBadge(current.packages || 1, false)}
         ${zoneSummary(current) ? `<span class="hud-pill hud-pill-zone">${escapeHtml(zoneSummary(current))}</span>` : ''}
         ${disp.unit ? `<span class="hud-pill">${escapeHtml(disp.unit)}</span>` : ''}
+        ${current.addrCheck === 'review' ? `<button id="hud-check-addr-btn" class="hud-pill hud-pill-warn" type="button">⚠ Check address</button>` : ''}
       </div>
 
       ${current.note ? `<div class="hud-note-box">${escapeHtml(current.note)}</div>` : ''}
@@ -985,6 +1085,8 @@ function renderDriveHUD() {
     const latest = state.stops.find((s) => s.id === current.id) || current;
     openSingleStopInMaps(latest);
   });
+
+  container.querySelector('#hud-check-addr-btn')?.addEventListener('click', () => openEditModal(current.id));
 
   container.querySelector('#hud-batch-btn')?.addEventListener('click', () => {
     const { pendingIndex: pIdx } = getActiveStopAndNext();
@@ -1069,7 +1171,8 @@ function renderStopsView() {
 
   const heading = document.getElementById('stops-list-heading');
   if (heading) {
-    heading.textContent = `Stops (${pending.length} Remaining · ${state.stops.length} Total)`;
+    const toCheck = pending.filter((s) => s.addrCheck === 'review').length;
+    heading.textContent = `Stops (${pending.length} Remaining · ${state.stops.length} Total)${toCheck ? ` · ⚠ ${toCheck} to check` : ''}`;
   }
 
   const pkgSummary = document.getElementById('stops-pkg-summary');
@@ -1127,6 +1230,7 @@ function renderStopsView() {
             </div>
           </div>
           <div class="stop-row-actions">
+            ${!stop.done && stop.addrCheck === 'review' ? `<button class="addr-check-chip" data-check-addr="${stop.id}" title="Address not confirmed — tap to check" type="button">⚠ Check</button>` : ''}
             ${stop.done ? `<button class="mini-btn" data-reopen="${stop.id}" title="Mark Undelivered" type="button">↺</button>` : ''}
             <button class="mini-btn" data-edit="${stop.id}" title="Edit Stop" type="button">•••</button>
           </div>
@@ -1156,6 +1260,13 @@ function renderStopsView() {
       saveState();
       renderAll();
       switchView('drive');
+    });
+  });
+
+  listEl.querySelectorAll('[data-check-addr]').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openEditModal(btn.dataset.checkAddr);
     });
   });
 
@@ -1395,15 +1506,23 @@ async function pinAllStopsOnMap(forceRefresh = false) {
       : state.stops.filter((s) => !hasValidStopCoordinates(s, state.areaLabel));
 
     if (targets.length > 0) {
-      await geocodeStopsBatch(targets, {
-        areaLabel: state.areaLabel,
-        biasLat: state.gpsCoords?.lat ?? null,
-        biasLon: state.gpsCoords?.lon ?? null,
-        forceRefresh,
+      await checkStopAddresses(targets, {
         onProgress: (d, t) => {
-          if (mapLocateBtn) mapLocateBtn.textContent = `Pinning ${d}/${t}...`;
+          if (mapLocateBtn) mapLocateBtn.textContent = `Checking ${d}/${t}...`;
         }
       });
+      const freeTargets = forceRefresh ? targets.filter((s) => s.addrCheck !== 'ok') : [];
+      if (freeTargets.length > 0) {
+        await geocodeStopsBatch(freeTargets, {
+          areaLabel: state.areaLabel,
+          biasLat: state.gpsCoords?.lat ?? null,
+          biasLon: state.gpsCoords?.lon ?? null,
+          forceRefresh,
+          onProgress: (d, t) => {
+            if (mapLocateBtn) mapLocateBtn.textContent = `Pinning ${d}/${t}...`;
+          }
+        });
+      }
     }
     saveState();
     renderStopsView();
@@ -1855,6 +1974,7 @@ function downloadBackup() {
     return;
   }
   delete savedState.geminiApiKey;
+  delete savedState.googleMapsKey;
 
   const now = Date.now();
   const backup = {
@@ -1914,7 +2034,7 @@ async function restoreFromBackupFile(file) {
   });
   if (!ok) return;
 
-  const restoredState = { ...backup.state, geminiApiKey: state.geminiApiKey || '' };
+  const restoredState = { ...backup.state, geminiApiKey: state.geminiApiKey || '', googleMapsKey: state.googleMapsKey || '' };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(restoredState));
     localStorage.setItem(LOGS_KEY, JSON.stringify(backup.logs));
@@ -1936,6 +2056,123 @@ async function loadDemoRoute() {
 }
 
 /* ==========================================
+   ADDRESS SUGGESTIONS IN THE ADD / EDIT POPUP
+   ========================================== */
+let addrSession = '';
+let addrPick = null; // { rawAddress, lat, lon } once the driver picks a Google suggestion
+let addrSuggestTimer = null;
+let addrSuggestSeq = 0;
+
+function setAddrStatus(text, tone = '') {
+  const el = document.getElementById('addr-check-status');
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || '';
+  el.className = `addr-check-status ${tone}`;
+}
+
+function hideAddrSuggestions() {
+  const list = document.getElementById('addr-suggest-list');
+  if (list) {
+    list.hidden = true;
+    list.innerHTML = '';
+  }
+}
+
+/** Called each time the popup opens. `stop` is the stop being edited (null when adding). */
+function resetAddressAssist(stop, { autoSuggest = false } = {}) {
+  clearTimeout(addrSuggestTimer);
+  addrSuggestSeq++;
+  addrSession = newSessionToken();
+  addrPick = null;
+  hideAddrSuggestions();
+  setAddrStatus('');
+  if (stop?.addrCheck === 'ok') {
+    setAddrStatus(`✓ Address confirmed${stop.addrSource === 'google' ? ' by Google' : ''}`, 'ok');
+  } else if (stop?.addrCheck === 'review') {
+    setAddrStatus(
+      hasGoogleKey()
+        ? "⚠ Couldn't confirm this address. Pick the right one below, or keep it as is."
+        : "⚠ Couldn't confirm this address. Add a Google Maps key in Settings to get suggestions.",
+      'warn'
+    );
+  }
+  const input = document.getElementById('edit-addr-input');
+  if (autoSuggest && input?.value.trim()) requestAddrSuggestions(input.value, 0);
+}
+
+function requestAddrSuggestions(text, delayMs = 350) {
+  clearTimeout(addrSuggestTimer);
+  if (!hasGoogleKey()) return;
+  const value = String(text || '').trim();
+  if (value.length < 5) {
+    hideAddrSuggestions();
+    return;
+  }
+  addrSuggestTimer = setTimeout(async () => {
+    const seq = ++addrSuggestSeq;
+    try {
+      const bias = await addressBias();
+      const query = buildFullAddressQuery({ rawAddress: value }, state.areaLabel);
+      const list = await googleSuggest(query, { bias, sessionToken: addrSession });
+      if (seq !== addrSuggestSeq) return; // a newer search started
+      renderAddrSuggestions(list.slice(0, 5));
+    } catch (err) {
+      if (seq !== addrSuggestSeq) return;
+      hideAddrSuggestions();
+      setAddrStatus(`Google suggestions unavailable: ${err?.message || 'network error'}`, 'warn');
+    }
+  }, delayMs);
+}
+
+function renderAddrSuggestions(list) {
+  const el = document.getElementById('addr-suggest-list');
+  if (!el) return;
+  if (list.length === 0) {
+    el.hidden = false;
+    el.innerHTML = '<div class="addr-suggest-empty">No matching addresses found</div>';
+    return;
+  }
+  el.hidden = false;
+  el.innerHTML = list
+    .map((s, i) => `
+      <button class="addr-suggest-item" type="button" data-suggest-index="${i}">
+        <span class="addr-suggest-main">${escapeHtml(s.main)}</span>
+        <span class="addr-suggest-sub">${escapeHtml(s.secondary.replace(/,\s*USA$/, ''))}</span>
+      </button>
+    `)
+    .join('');
+  el.querySelectorAll('[data-suggest-index]').forEach((btn) => {
+    btn.addEventListener('click', () => pickAddrSuggestion(list[parseInt(btn.dataset.suggestIndex, 10)]));
+  });
+}
+
+async function pickAddrSuggestion(suggestion) {
+  if (!suggestion) return;
+  const input = document.getElementById('edit-addr-input');
+  setAddrStatus('Getting exact location...', '');
+  try {
+    const place = await googlePlaceAddress(suggestion.placeId, { sessionToken: addrSession });
+    addrSession = newSessionToken(); // the pick ends this billing session
+    if (!place) throw new Error('no location');
+    const unit = addressIdentity(input.value).unit;
+    const rawAddress = composeStopAddress(place, unit);
+    input.value = rawAddress;
+    addrPick = { rawAddress, lat: place.lat, lon: place.lon };
+    hideAddrSuggestions();
+    setAddrStatus('✓ Address confirmed by Google', 'ok');
+  } catch (err) {
+    setAddrStatus(`Couldn't get that address: ${err?.message || 'network error'}`, 'warn');
+  }
+}
+
+/** The Google pick, if the address box still says exactly what was picked. */
+function currentAddrPick() {
+  const value = document.getElementById('edit-addr-input')?.value.trim();
+  return addrPick && value === addrPick.rawAddress ? addrPick : null;
+}
+
+/* ==========================================
    EDIT STOP & CONFIRM-ADD MODAL
    ========================================== */
 function openEditModal(stopId) {
@@ -1952,6 +2189,7 @@ function openEditModal(stopId) {
   document.getElementById('edit-save-btn').textContent = 'Save';
 
   renderEditPackageZones();
+  resetAddressAssist(stop, { autoSuggest: stop.addrCheck === 'review' });
   document.getElementById('edit-modal').classList.add('open');
 }
 
@@ -1970,6 +2208,7 @@ function openVerifyAddModal(parsedItem, resumeVoiceAfter = false, title = 'Confi
   document.getElementById('edit-save-btn').textContent = 'Add Stop';
 
   renderEditPackageZones();
+  resetAddressAssist(null, { autoSuggest: Boolean(parsedItem.rawAddress) });
   document.getElementById('edit-modal').classList.add('open');
   if (!parsedItem.rawAddress) {
     setTimeout(() => document.getElementById('edit-addr-input')?.focus(), 80);
@@ -2054,6 +2293,7 @@ function openSettingsModal() {
   document.getElementById('opt-end-select').value = state.optRoundTrip ? 'loop' : 'open';
   document.getElementById('direct-intent-toggle').checked = state.useDirectIntent;
   document.getElementById('gemini-key-input').value = state.geminiApiKey;
+  document.getElementById('google-maps-key-input').value = state.googleMapsKey;
 
   const qrBody = document.getElementById('phone-qr-body');
   if (qrBody) {
@@ -2080,6 +2320,7 @@ function initApp() {
   const settingsVersion = document.getElementById('settings-version');
   if (settingsVersion) settingsVersion.textContent = `ENKI Route v${APP_VERSION}`;
   loadState();
+  setGoogleMapsKey(state.googleMapsKey);
   applyTheme();
   renderAll();
   // Empty route on open = new route: check where we are automatically
@@ -2401,6 +2642,13 @@ function initApp() {
         }
       }
 
+      // Confirm addresses first (free Census, then Google if a key is set)
+      await checkStopAddresses(state.stops.filter((s) => !s.done), {
+        onProgress: (d, t) => {
+          if (optStatus) optStatus.textContent = `Checking addresses ${d}/${t}...`;
+        }
+      });
+
       const result = await optimizeRemainingStops(state.stops, {
         areaLabel: state.areaLabel,
         startCoords: state.gpsCoords,
@@ -2469,6 +2717,37 @@ function initApp() {
   // Edit / Confirm-Add Modal Events
   document.getElementById('edit-close-btn')?.addEventListener('click', () => closeEditModal(true));
 
+  // Address suggestions as you type (Google, only when a key is set)
+  document.getElementById('edit-addr-input')?.addEventListener('input', (e) => {
+    if (addrPick && e.target.value.trim() !== addrPick.rawAddress) {
+      addrPick = null;
+      setAddrStatus('');
+    }
+    requestAddrSuggestions(e.target.value);
+  });
+
+  document.getElementById('google-key-test-btn')?.addEventListener('click', async () => {
+    const statusEl = document.getElementById('google-key-status');
+    const key = document.getElementById('google-maps-key-input').value.trim();
+    if (!key) {
+      statusEl.textContent = 'Paste your Google Maps API key first.';
+      return;
+    }
+    statusEl.textContent = 'Testing key...';
+    const previous = state.googleMapsKey;
+    setGoogleMapsKey(key);
+    try {
+      const n = await testGoogleKey(await addressBias());
+      statusEl.textContent = n > 0
+        ? '✓ Key works. Tap Save Settings to use it.'
+        : 'Key answered but returned no addresses — check that Places API (New) is enabled.';
+    } catch (err) {
+      statusEl.textContent = `✗ Google refused the key: ${err?.message || 'network error'}`;
+    } finally {
+      setGoogleMapsKey(previous);
+    }
+  });
+
   document.querySelectorAll('[data-edit-zone]').forEach((btn) => {
     btn.addEventListener('click', () => {
       editingPkgZones[0] = btn.dataset.editZone;
@@ -2493,16 +2772,26 @@ function initApp() {
 
     if (modalMode === 'confirm-add') {
       const shouldResume = confirmAddResumeVoice;
+      const pick = currentAddrPick();
       closeEditModal(false);
-      const { added, merged } = await addStopsWithDuplicateCheck([
-        {
-          rawAddress: newAddr,
-          zone: editingPkgZones.find(Boolean) || '',
-          pkgZones: editingPkgZones.slice(),
-          note: newNote,
-          packages: editingPkgZones.length
-        }
-      ]);
+      const item = {
+        rawAddress: newAddr,
+        zone: editingPkgZones.find(Boolean) || '',
+        pkgZones: editingPkgZones.slice(),
+        note: newNote,
+        packages: editingPkgZones.length
+      };
+      if (pick) {
+        Object.assign(item, {
+          lat: pick.lat,
+          lon: pick.lon,
+          geoPrecision: 'house',
+          geocodedQuery: cleanAddressForGeocoder(buildFullAddressQuery({ rawAddress: newAddr }, state.areaLabel)),
+          addrCheck: 'ok',
+          addrSource: 'google'
+        });
+      }
+      const { added, merged } = await addStopsWithDuplicateCheck([item]);
       if (added > 0 || merged > 0) {
         playFeedbackTone('add');
         showToast(merged > 0 ? 'Updated package count on stop' : 'Stop added');
@@ -2516,14 +2805,20 @@ function initApp() {
     const stop = state.stops.find((s) => s.id === editingStopId);
     if (!stop) return closeEditModal(false);
 
-    // Always update rawAddress and invalidate cached coords if address text changed at all
+    // A picked Google suggestion is confirmed right away; any other address change clears the
+    // old position and gets checked again in the background.
+    const pick = currentAddrPick();
     const addrChanged = newAddr !== stop.rawAddress;
-    if (addrChanged) {
+    if (pick) {
+      applyConfirmedAddress(stop, { rawAddress: newAddr, lat: pick.lat, lon: pick.lon, source: 'google' });
+    } else if (addrChanged) {
       stop.rawAddress = newAddr;
       delete stop.lat;
       delete stop.lon;
       delete stop.geocodedQuery;
       delete stop.geoPrecision;
+      delete stop.addrCheck;
+      delete stop.addrSource;
     } else {
       stop.rawAddress = newAddr;
     }
@@ -2533,10 +2828,10 @@ function initApp() {
     saveState();
     renderAll();
     closeEditModal(false);
-    if (addrChanged) {
+    if (addrChanged && !pick) {
       scheduleBackgroundGeocode([stop]);
     }
-    showToast('Stop updated');
+    showToast(pick ? 'Stop updated · address confirmed' : 'Stop updated');
   });
 
   document.getElementById('edit-delete-btn')?.addEventListener('click', () => {
@@ -2568,6 +2863,14 @@ function initApp() {
     state.optRoundTrip = document.getElementById('opt-end-select').value === 'loop';
     state.useDirectIntent = document.getElementById('direct-intent-toggle').checked;
     state.geminiApiKey = document.getElementById('gemini-key-input').value.trim();
+    const newGoogleKey = document.getElementById('google-maps-key-input').value.trim();
+    const googleKeyAdded = newGoogleKey && newGoogleKey !== state.googleMapsKey;
+    state.googleMapsKey = newGoogleKey;
+    setGoogleMapsKey(state.googleMapsKey);
+    if (googleKeyAdded) {
+      // Re-check stops the free lookup couldn't confirm, now that Google can help
+      scheduleBackgroundGeocode(state.stops.filter((st) => !st.done && st.addrCheck !== 'ok'), { recheck: true });
+    }
     saveState();
     renderAll();
     settingsModal.classList.remove('open');

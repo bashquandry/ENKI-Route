@@ -130,26 +130,7 @@ export async function geocodeAreaCenter(areaLabel) {
   if (!key) return null;
   if (areaCenterCache.has(key)) return areaCenterCache.get(key);
 
-  // Try Photon first (fast, no 1-req/sec throttle)
-  try {
-    const res = await fetchWithTimeout(
-      `https://photon.komoot.io/api/?q=${encodeURIComponent(areaLabel)}&limit=1&lang=en`,
-      {},
-      2800
-    );
-    if (res.ok) {
-      const data = await res.json();
-      const coords = data?.features?.[0]?.geometry?.coordinates;
-      if (coords && typeof coords[1] === 'number') {
-        const center = { lat: coords[1], lon: coords[0] };
-        areaCenterCache.set(key, center);
-        return center;
-      }
-    }
-  } catch {
-    // fallback to Nominatim
-  }
-
+  // (Photon was dropped in v1.24: it now refuses browser requests and only added delay.)
   try {
     const res = await fetchWithTimeout(
       `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(areaLabel)}&countrycodes=us&limit=1`,
@@ -334,42 +315,7 @@ async function resolveQueryCoordinates(cleanQuery, biasLat, biasLon) {
       return { lat: censusHit.lat, lon: censusHit.lon, geocodedQuery: cleanQuery, precision: 'house' };
     }
 
-    // 2. Komoot Photon (parallel-safe, fast OSM index for newer subdivisions not in Census yet!)
-    try {
-      let photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(cleanQuery)}&limit=5&lang=en`;
-      if (typeof biasLat === 'number' && typeof biasLon === 'number') {
-        photonUrl += `&lat=${biasLat.toFixed(5)}&lon=${biasLon.toFixed(5)}`;
-      }
-      const res = await fetchWithTimeout(photonUrl, {}, 3000);
-      if (res.ok) {
-        const data = await res.json();
-        let bestHouse = null;
-        let bestStreet = null;
-        for (const f of data?.features || []) {
-          const [lon, lat] = f.geometry?.coordinates || [];
-          if (typeof lat !== 'number' || !isWithinLocalRadius(lat, lon, 38)) continue;
-          const p = f.properties || {};
-          const isStreetFeature = p.osm_key === 'highway' || p.type === 'street';
-          const grade = gradeResult(expect, {
-            houseNumber: p.housenumber,
-            streetName: p.housenumber ? p.street : (isStreetFeature ? p.name : p.street),
-            isStreetFeature
-          });
-          if (!grade) continue;
-          const cand = { lat, lon, d: distFromBias(lat, lon) };
-          if (grade === 'house' && (!bestHouse || cand.d < bestHouse.d)) bestHouse = cand;
-          if (grade === 'street' && (!bestStreet || cand.d < bestStreet.d)) bestStreet = cand;
-        }
-        if (bestHouse) {
-          return { lat: bestHouse.lat, lon: bestHouse.lon, geocodedQuery: cleanQuery, precision: 'house' };
-        }
-        if (bestStreet) keepStreetOnly(bestStreet.lat, bestStreet.lon);
-      }
-    } catch {
-      // continue to Nominatim fallback
-    }
-
-    // 3. Strictly-bounded Nominatim (rate-limited queue so it never stalls on 30+ stop routes)
+    // 2. Strictly-bounded Nominatim (Photon was dropped in v1.24: it refuses browser requests) (rate-limited queue so it never stalls on 30+ stop routes)
     let nomUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&q=${encodeURIComponent(cleanQuery)}&countrycodes=us&limit=3`;
     if (typeof biasLat === 'number' && typeof biasLon === 'number') {
       const d = 0.32;

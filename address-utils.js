@@ -82,6 +82,8 @@ export function parseVoiceOrRawLine(input) {
   if (!note) extractNote();
 
   text = text.replace(/^[,.\-#\s]+|[,.\s]+$/g, '');
+  // Voice typing splits "Mc" names: "MC Worter Place" → "McWorter Place"
+  text = text.replace(/\bmc\s+([a-z]{2,})/gi, (m, w) => `Mc${w.charAt(0).toUpperCase()}${w.slice(1).toLowerCase()}`);
   if (!text) return null;
 
   return { rawAddress: text, zone, note, packages: 1 };

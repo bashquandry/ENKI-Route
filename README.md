@@ -3,7 +3,7 @@
 A free, offline-capable Progressive Web App (PWA) for delivery drivers, built for an Android phone on a dash mount. Load your stops by voice while you load the car, put them in a good order, then drive the route from a big, high-contrast heads-up display.
 
 **Live app:** https://stupendous-kleicha-0e6276.netlify.app/
-**Current version:** v1.23
+**Current version:** v1.24
 
 ---
 
@@ -28,6 +28,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
   - Tones and vibration confirm each add and undo.
 - **Manual:** type an address, or use the keyboard's own mic to dictate.
 - **Confirm each address** (optional, in Settings): every new stop opens a popup to check the address, zones, package count and note before it's added.
+- **Address check (v1.24):** every new stop is checked. First the free US Census lookup; if it doesn't confirm that exact house number on that street, Google is asked (with your own key, see below). An exact match is pinned automatically and written the way Google has it (fixes "Yavapai" city names). Anything else is marked **⚠ Check** in the Stops list and on the Drive screen; tap it to pick the right address from Google's suggestions, or keep it as entered. Typing an address (Add / Confirm / Edit) shows Google suggestions as you type.
 - **Duplicate detection:** adding an address that's already on the route asks whether it's another package for that stop (+1) instead of a new stop.
 - **Route City / ZIP** box (or the GPS button to fill it from your location) so short addresses are found in the right town.
 - **Return here:** saves your current spot (e.g. the hub) as the place to navigate back to at the end of the route.
@@ -98,3 +99,17 @@ Read [AGENTS.md](AGENTS.md) before changing code. Key rules:
 - No API keys in code; the app must keep working offline.
 
 Planned work is tracked in [TODO.md](TODO.md).
+
+## Google Maps key (address check)
+
+The app works without it (free Census check + OpenStreetMap), but some real addresses aren't in the free data. With a key, Google confirms or suggests them.
+
+1. Go to console.cloud.google.com, create a project, and turn on billing. Geocoding/Places "Essentials" calls include a free monthly allowance; set a budget alert.
+2. APIs & Services → Library → enable **Places API (New)**.
+3. APIs & Services → Credentials → Create credentials → API key. Restrict it:
+   - Application restrictions: **Websites** → `https://stupendous-kleicha-0e6276.netlify.app/*` and `https://*--stupendous-kleicha-0e6276.netlify.app/*` (deploy previews).
+   - API restrictions: **Places API (New)** only.
+4. Optional: APIs & Services → Places API (New) → Quotas → cap requests per day.
+5. In the app: Settings → Google Maps API Key → paste → **Test** → **Save Settings**.
+
+The key stays on the phone (not in the code, not in backups).
