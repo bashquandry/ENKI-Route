@@ -117,7 +117,7 @@ let voiceLoaderInstance = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.22';
+const APP_VERSION = '1.23';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -189,13 +189,7 @@ function loadState() {
     }
     if (typeof saved.shiftStartedAt === 'number') state.shiftStartedAt = saved.shiftStartedAt;
     if (saved.activeStopId) state.activeStopId = saved.activeStopId;
-    if (typeof saved.areaLabel === 'string') {
-      // Older versions could save the county as the city ("Yavapai County, AZ 86315"),
-      // which makes address lookups miss. Keep just "AZ 86315".
-      state.areaLabel = /\bcounty\b/i.test(saved.areaLabel)
-        ? saved.areaLabel.split(',').map((p) => p.trim()).filter((p) => p && !/\bcounty\b/i.test(p)).join(', ')
-        : saved.areaLabel;
-    }
+    if (typeof saved.areaLabel === 'string') state.areaLabel = saved.areaLabel;
     if (saved.gpsCoords) state.gpsCoords = saved.gpsCoords;
     if (saved.returnHub && typeof saved.returnHub.lat === 'number' && typeof saved.returnHub.lon === 'number') {
       state.returnHub = saved.returnHub;
@@ -686,37 +680,13 @@ function showToast(message, onUndo = null) {
 /* ==========================================
    GOOGLE MAPS LAUNCHERS (FRESH LINKS ALWAYS)
    ========================================== */
-/**
- * Open a navigation link. On Android, a plain google.com/maps or waze.com link can make
- * the phone ask which app to use; wrapping it in an intent that names the app's package
- * opens Google Maps or Waze directly (and falls back to the web link if it isn't installed).
- */
-// Google Maps links are opened as plain web links (as in v1.18): the intent form did nothing
-// on the driver's phone in v1.21. Waze's intent form works and stays.
-const ANDROID_NAV_PACKAGES = [
-  { prefix: 'https://waze.com/ul', pkg: 'com.waze' }
-];
-
-function launchNavUrl(url) {
-  const isAndroid = /Android/i.test(navigator.userAgent || '');
-  const target = isAndroid && ANDROID_NAV_PACKAGES.find((t) => url.startsWith(t.prefix));
-  if (target) {
-    const u = new URL(url);
-    window.location.href =
-      `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;package=${target.pkg};` +
-      `S.browser_fallback_url=${encodeURIComponent(url)};end`;
-    return;
-  }
-  launchNavUrl(url);
-}
-
 function openSingleStopInMaps(stop) {
   if (!stop) return;
   const freshUrl = buildSingleStopMapsUrl(stop, state.areaLabel, {
     navApp: state.navApp,
     useDirectIntent: state.useDirectIntent
   });
-  launchNavUrl(freshUrl);
+  window.open(freshUrl, '_blank', 'noopener');
 }
 
 function openReturnHubInMaps() {
@@ -728,7 +698,7 @@ function openReturnHubInMaps() {
     navApp: state.navApp,
     useDirectIntent: state.useDirectIntent
   });
-  launchNavUrl(url);
+  window.open(url, '_blank', 'noopener');
 }
 
 function totalPackageCount(stops) {
@@ -770,7 +740,7 @@ function openBatchInMaps(stopsSlice) {
   }
   const batch = stopsSlice.slice(0, 10);
   const url = buildBatchMapsUrl(batch, state.areaLabel, state.gpsCoords);
-  launchNavUrl(url);
+  window.open(url, '_blank', 'noopener');
 }
 
 /* ==========================================
