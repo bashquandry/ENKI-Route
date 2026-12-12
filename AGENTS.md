@@ -10,6 +10,8 @@ no build step, no npm dependencies. Hosted on Netlify, deployed from `main`.
 
 ## Rules that must not break
 - Every release: bump CACHE_NAME in sw.js (`enki-route-vN`), or phones keep old code.
+- Every release: also set APP_VERSION in app.js to `'1.N'` (same N). The app shows it as
+  "ENKI Route v1.N" on the start screen and in Settings.
 - Any new app file must be added to APP_SHELL in sw.js.
 - User data lives in localStorage: route + settings in `routehud_state_v1`, shift logs in
   `routehud_logs_v1`. Never change either shape without a migration in `loadState()` —
