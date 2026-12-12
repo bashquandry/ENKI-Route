@@ -327,6 +327,31 @@ svg.icon {
   color: var(--enki-teal);
 }
 
+.hud-stats-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.hud-stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-stat-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .progress-track {
   width: 100%;
   height: 5px;

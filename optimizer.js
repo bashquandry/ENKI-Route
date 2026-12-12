@@ -91,7 +91,9 @@ export async function reverseGeocodeArea(lat, lon) {
     if (res.ok) {
       const data = await res.json();
       const addr = data?.address || {};
-      const city = addr.city || addr.town || addr.village || addr.suburb || addr.county || '';
+      // Never fall back to the county ("Yavapai County"): outside town limits, an address
+      // lookup with the county as the city misses. ZIP + state alone works better.
+      const city = addr.city || addr.town || addr.village || addr.hamlet || '';
       const rawState = addr.state || '';
       const st =
         addr['ISO3166-2-lvl4']?.split('-')[1] ||
@@ -112,7 +114,7 @@ export async function reverseGeocodeArea(lat, lon) {
   );
   if (res2.ok) {
     const d = await res2.json();
-    const city = d.city || d.locality || '';
+    const city = [d.city, d.locality].find((c) => c && !/\bcounty\b/i.test(c)) || '';
     const stCode = (d.principalSubdivisionCode || '').replace(/^US-/, '') || d.principalSubdivision || '';
     const zip = d.postcode || '';
     const label = [city, [stCode, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
