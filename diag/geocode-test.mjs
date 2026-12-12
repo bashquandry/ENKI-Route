@@ -16,47 +16,47 @@ page.on('console', (m) => console.log('[page]', m.text()));
 await page.goto(SITE, { waitUntil: 'load' });
 console.log('APP_VERSION on page:', await page.evaluate(() => document.body.innerText.match(/v1\.\d+/)?.[0] || 'n/a'));
 
-const out = await page.evaluate(async ({ ADDRS, AREA }) => {
-  const mod = await import('/optimizer.js');
-  const center = await mod.geocodeAreaCenter(AREA);
-  const timed = async (fn) => { const t = performance.now(); try { return { ...(await fn()), ms: Math.round(performance.now() - t) }; } catch (e) { return { error: String(e), ms: Math.round(performance.now() - t) }; } };
-  const census = (q) => new Promise((resolve) => {
+const withTimeout = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r({ result: `GAVE UP after ${ms / 1000}s` }), ms))]);
+
+await page.evaluate(() => {
+  window.__census = (q) => new Promise((resolve) => {
     const cb = '__diag' + Math.random().toString(36).slice(2);
     const s = document.createElement('script');
-    const timer = setTimeout(() => resolve({ result: 'TIMEOUT 15s' }), 15000);
-    window[cb] = (d) => { clearTimeout(timer); const m = d?.result?.addressMatches?.[0]; resolve({ result: m ? `${m.matchedAddress} @ ${m.coordinates.y},${m.coordinates.x}` : 'no match' }); };
-    s.onerror = () => { clearTimeout(timer); resolve({ result: 'SCRIPT ERROR (blocked or failed)' }); };
+    const t0 = performance.now();
+    window[cb] = (d) => { const m = d?.result?.addressMatches?.[0]; resolve({ ms: Math.round(performance.now() - t0), result: m ? `${m.matchedAddress} @ ${m.coordinates.y},${m.coordinates.x}` : 'no match' }); };
+    s.onerror = () => resolve({ ms: Math.round(performance.now() - t0), result: 'SCRIPT ERROR (blocked or failed)' });
     s.src = `https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=${encodeURIComponent(q)}&benchmark=Public_AR_Current&format=jsonp&callback=${cb}`;
     document.head.appendChild(s);
   });
-  const rows = [];
-  for (const a of ADDRS) {
-    const q = `${a}, ${AREA}`;
-    const row = { address: a };
-    row.census = await timed(() => census(q));
-    row.photon = await timed(async () => {
-      const r = await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5&lang=en&lat=${center?.lat}&lon=${center?.lon}`);
-      if (!r.ok) return { result: 'HTTP ' + r.status };
-      const d = await r.json();
-      return { result: (d.features || []).map((f) => `${f.properties.osm_key}/${f.properties.type} ${f.properties.housenumber || ''} ${f.properties.street || f.properties.name || ''} (${f.properties.city || ''})`).join(' | ') || 'no features' };
-    });
-    row.nominatim = await timed(async () => {
-      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&q=${encodeURIComponent(q)}&countrycodes=us&limit=3`);
-      if (!r.ok) return { result: 'HTTP ' + r.status };
-      const d = await r.json();
-      return { result: d.map((x) => `${x.category}/${x.addresstype} ${x.address?.house_number || ''} ${x.address?.road || x.name || ''}`).join(' | ') || 'no results' };
-    });
-    await new Promise((r) => setTimeout(r, 1200));
-    const stop = { rawAddress: a };
-    row.app = await timed(async () => { await mod.geocodeStop(stop, { areaLabel: AREA, biasLat: center?.lat ?? null, biasLon: center?.lon ?? null }); return { result: typeof stop.lat === 'number' ? `${stop.geoPrecision} @ ${stop.lat.toFixed(5)},${stop.lon.toFixed(5)}` : 'NOT LOCATED' }; });
-    rows.push(row);
-  }
-  return { center, rows };
-}, { ADDRS, AREA });
+  window.__fetchJson = async (url) => {
+    const t0 = performance.now();
+    try { const r = await fetch(url); const ms = Math.round(performance.now() - t0); if (!r.ok) return { ms, status: r.status }; return { ms, data: await r.json() }; }
+    catch (e) { return { ms: Math.round(performance.now() - t0), error: String(e) }; }
+  };
+});
 
-console.log('area center:', JSON.stringify(out.center));
-for (const r of out.rows) {
-  console.log(`\n=== ${r.address}`);
-  for (const k of ['census', 'photon', 'nominatim', 'app']) console.log(`  ${k.padEnd(9)} ${r[k].ms}ms  ${r[k].result || r[k].error}`);
+const center = await withTimeout(page.evaluate(async (AREA) => (await import('/optimizer.js')).geocodeAreaCenter(AREA), AREA), 20000);
+console.log('area center:', JSON.stringify(center));
+const bias = center && typeof center.lat === 'number' ? center : { lat: 34.6, lon: -112.32 };
+
+for (const a of ADDRS) {
+  const q = `${a}, ${AREA}`;
+  console.log(`\n=== ${a}`);
+  const c = await withTimeout(page.evaluate((q) => window.__census(q), q), 20000);
+  console.log(`  census     ${c.ms ?? '-'}ms  ${c.result}`);
+  const ph = await withTimeout(page.evaluate((u) => window.__fetchJson(u), `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5&lang=en&lat=${bias.lat}&lon=${bias.lon}`), 20000);
+  console.log(`  photon     ${ph.ms ?? '-'}ms  ` + (ph.result || ph.error || (ph.status ? 'HTTP ' + ph.status : (ph.data.features || []).map((f) => `${f.properties.osm_key}/${f.properties.type} ${f.properties.housenumber || ''} ${f.properties.street || f.properties.name || ''} (${f.properties.city || ''})`).join(' | ') || 'no features')));
+  const nm = await withTimeout(page.evaluate((u) => window.__fetchJson(u), `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&q=${encodeURIComponent(q)}&countrycodes=us&limit=3`), 20000);
+  console.log(`  nominatim  ${nm.ms ?? '-'}ms  ` + (nm.result || nm.error || (nm.status ? 'HTTP ' + nm.status : nm.data.map((x) => `${x.category}/${x.addresstype} ${x.address?.house_number || ''} ${x.address?.road || x.name || ''}`).join(' | ') || 'no results')));
+  await new Promise((r) => setTimeout(r, 1200));
+  const app = await withTimeout(page.evaluate(async ({ a, AREA, bias }) => {
+    const mod = await import('/optimizer.js');
+    const stop = { rawAddress: a };
+    const t0 = performance.now();
+    await mod.geocodeStop(stop, { areaLabel: AREA, biasLat: bias.lat, biasLon: bias.lon });
+    return { ms: Math.round(performance.now() - t0), result: typeof stop.lat === 'number' ? `${stop.geoPrecision} @ ${stop.lat.toFixed(5)},${stop.lon.toFixed(5)}` : 'NOT LOCATED' };
+  }, { a, AREA, bias }), 30000);
+  console.log(`  APP        ${app.ms ?? '-'}ms  ${app.result}`);
 }
 await browser.close();
+process.exit(0);
