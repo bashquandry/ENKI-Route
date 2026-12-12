@@ -33,3 +33,30 @@ a factory reset, or cleared Chrome data. Each person who uses the app gets their
 5. Store keys `routehud_state_v1` / `routehud_logs_v1` don't change shape;
    the user ID goes in its own key (e.g. `routehud_sync_id_v1`).
 6. Bump CACHE_NAME and test on a deploy preview.
+
+## Verify addresses as they're entered (with "Did you mean…?" suggestions)
+
+**Goal:** When a stop is added (especially by voice), check that it's a real address. If it isn't,
+suggest the likely correct address using the driver's area/GPS.
+
+**Design (proposed 2026-12-11)**
+- **Is it real?** US Census one-line geocoder (already used in optimizer.js, free, no key).
+  A match returns the official spelling + coordinates, so the stop is "verified" and already pinned.
+- **Suggestion:** if Census finds nothing, query Photon (komoot, already used) biased to current GPS
+  (`lat`/`lon` params) for nearby streets, then pick the closest by spelling/sound to what was said
+  ("Mane St" → "Main St"). Show "Did you mean 5500 E Main St?" with Use Suggestion / Keep as Spoken.
+- **Where it shows:**
+  - "Confirm each address" ON → result appears in the confirm popup (✓ Verified or suggestion).
+  - OFF → adding stays fast; check runs in the background and unverified stops get a ⚠ mark
+    in the Stops list to fix later.
+- **Offline:** skip the check; adding works exactly as today.
+- **Store** verified coordinates on the stop (`lat`, `lon`, `geocodedQuery`) so Optimize is faster
+  and the duplicate-merge check is more accurate. Any new per-stop field must be optional
+  (old saved stops still load).
+
+**Known limits**
+- Brand-new subdivisions may not be in Census/OSM data yet → always allow "Keep as Spoken".
+- Census confirms the house number is in a valid range, not that a building exists.
+- ~1–2 s per lookup; respect Nominatim's 1 request/second if it's used as a fallback.
+- Upgrade path if the free check misses too often: Google Address Validation API (paid key) behind
+  a Netlify Function, the same server piece as the cloud backup above.
