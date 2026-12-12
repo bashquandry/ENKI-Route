@@ -13,7 +13,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Giant next-stop display:** house number and street name in very large type, plus apartment/suite, city line, and any note or gate code.
 - **Package count and car zones** on every stop: `FRONT`, `BACK L`, `BACK R`, `BACK`, `TRUNK`. A stop with several packages can have each one in a different zone (e.g. 1 FRONT + 2 TRUNK). Tap a zone chip on the HUD to place packages quickly.
 - **Up Next card** showing the following stop, with a **Same Street** highlight when it's on the same street as the current one.
-- **Progress strip:** "Stop X of Y", stops and packages left, and a live shift timer.
+- **Progress strip:** compact icons for stop number (📍 3/21), stops left (⚑), packages left (📦) and a live shift timer (🕒).
 - **Delivered →** marks the stop done (with vibration and an **Undo** toast) and moves to the next one. **← Previous** steps back.
 - **Screen Wake Lock** keeps the screen on while driving ("Awake" indicator in the header).
 - **Day / Night theme** toggle.

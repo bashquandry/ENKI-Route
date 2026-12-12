@@ -58,6 +58,13 @@ const SAMPLE_STOPS = [
 ];
 
 const SUN_SVG = `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>`;
+// Small icons for the Drive progress strip (stop number, stops left, packages left, shift time)
+const STAT_ICONS = {
+  pin: '<svg class="hud-stat-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>',
+  flag: '<svg class="hud-stat-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg>',
+  box: '<svg class="hud-stat-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5"/><path d="M12 13v8"/></svg>',
+  clock: '<svg class="hud-stat-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'
+};
 const MOON_SVG = `<svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>`;
 const BOX_SVG = `<svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>`;
 const GRIP_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="5" cy="3.5" r="1.3"/><circle cx="11" cy="3.5" r="1.3"/><circle cx="5" cy="8" r="1.3"/><circle cx="11" cy="8" r="1.3"/><circle cx="5" cy="12.5" r="1.3"/><circle cx="11" cy="12.5" r="1.3"/></svg>`;
@@ -903,14 +910,18 @@ function renderDriveHUD() {
   const isWaze = state.navApp === 'waze';
   const pendingPkgCount = totalPackageCount(getPendingStops());
   const shiftElapsedHtml = state.shiftStartedAt
-    ? `<span id="hud-shift-elapsed">${escapeHtml(formatDuration(Date.now() - state.shiftStartedAt, { includeSeconds: false }))}</span> · `
+    ? `<span class="hud-stat" title="Shift time" aria-label="Shift time">${STAT_ICONS.clock}<span id="hud-shift-elapsed">${escapeHtml(formatDuration(Date.now() - state.shiftStartedAt, { includeSeconds: false }))}</span></span>`
     : '';
 
   container.innerHTML = `
     <div class="hud-progress-strip">
       <div class="hud-progress-meta">
-        <span class="hud-stop-counter">Stop ${overallStopNumber} of ${totalStops}</span>
-        <span>${shiftElapsedHtml}${pendingTotal} stops · ${pendingPkgCount} pkgs left</span>
+        <span class="hud-stat hud-stop-counter" title="Stop ${overallStopNumber} of ${totalStops}" aria-label="Stop ${overallStopNumber} of ${totalStops}">${STAT_ICONS.pin}${overallStopNumber}/${totalStops}</span>
+        <span class="hud-stats-right">
+          <span class="hud-stat" title="Stops left" aria-label="${pendingTotal} stops left">${STAT_ICONS.flag}${pendingTotal}</span>
+          <span class="hud-stat" title="Packages left" aria-label="${pendingPkgCount} packages left">${STAT_ICONS.box}${pendingPkgCount}</span>
+          ${shiftElapsedHtml}
+        </span>
       </div>
       <div class="progress-track">
         <div class="progress-fill" style="width:${pct}%;"></div>
