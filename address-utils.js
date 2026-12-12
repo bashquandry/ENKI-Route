@@ -555,3 +555,54 @@ export function buildCoordsNavUrl(coords, options = {}) {
   }
   return `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`;
 }
+
+/* ==========================================
+   DUPLICATE STOPS (checked before optimizing)
+   ========================================== */
+function metersBetween(a, b) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLon = toRad(b.lon - a.lon);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/**
+ * Two stops are the same place if the addresses read the same, or if they share
+ * house number + unit and their map pins are within ~30 m (catches misheard street names).
+ */
+export function stopsLikelyDuplicate(a, b) {
+  if (!a || !b) return false;
+  if (addressesLikelySame(a.rawAddress, b.rawAddress)) return true;
+  const hasCoords = (s) => typeof s.lat === 'number' && typeof s.lon === 'number';
+  if (!hasCoords(a) || !hasCoords(b)) return false;
+  const da = parseDisplayAddress(a.rawAddress, '');
+  const db = parseDisplayAddress(b.rawAddress, '');
+  if (da.houseNumber === 'STOP' || db.houseNumber === 'STOP') return false;
+  const house = (h) => String(h || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!house(da.houseNumber) || house(da.houseNumber) !== house(db.houseNumber)) return false;
+  if (bareUnit(da.unit) !== bareUnit(db.unit)) return false;
+  return metersBetween(a, b) <= 30;
+}
+
+/** Group stops that look like the same place. Returns only groups of 2+, in list order. */
+export function findDuplicateStopGroups(stops) {
+  const list = stops || [];
+  const groupOf = new Map();
+  const groups = [];
+  for (let i = 0; i < list.length; i++) {
+    if (groupOf.has(i)) continue;
+    const group = [i];
+    groupOf.set(i, group);
+    for (let j = i + 1; j < list.length; j++) {
+      if (groupOf.has(j)) continue;
+      if (group.some((k) => stopsLikelyDuplicate(list[k], list[j]))) {
+        group.push(j);
+        groupOf.set(j, group);
+      }
+    }
+    if (group.length > 1) groups.push(group.map((k) => list[k]));
+  }
+  return groups;
+}
