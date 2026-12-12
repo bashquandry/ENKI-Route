@@ -61,9 +61,23 @@
         </div>
 
         <div class="segmented-tabs">
-          <button class="seg-tab active" data-loader="voice" type="button">Voice</button>
-          <button class="seg-tab" data-loader="camera" type="button">Scan</button>
-          <button class="seg-tab" data-loader="paste" type="button">Paste</button>
+          <button class="seg-tab active" data-loader="voice" type="button" aria-label="Voice">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line></svg>
+            <span class="seg-tab-label">Voice</span>
+          </button>
+          <button class="seg-tab" data-loader="manual" type="button" aria-label="Manual">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"></rect><line x1="6" y1="10" x2="6.01" y2="10"></line><line x1="10" y1="10" x2="10.01" y2="10"></line><line x1="14" y1="10" x2="14.01" y2="10"></line><line x1="18" y1="10" x2="18.01" y2="10"></line><line x1="7" y1="14" x2="17" y2="14"></line></svg>
+            <span class="seg-tab-label">Manual</span>
+          </button>
+          <!-- Scan and Manifest are turned off until they work well (see TODO.md) -->
+          <button class="seg-tab" data-loader="camera" type="button" aria-label="Scan (coming soon)" disabled title="Coming soon">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path><circle cx="12" cy="13" r="4"></circle></svg>
+            <span class="seg-tab-label">Scan</span>
+          </button>
+          <button class="seg-tab" data-loader="paste" type="button" aria-label="Manifest (coming soon)" disabled title="Coming soon">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1"></rect><line x1="8" y1="11" x2="16" y2="11"></line><line x1="8" y1="15" x2="14" y2="15"></line></svg>
+            <span class="seg-tab-label">Manifest</span>
+          </button>
         </div>
 
         <!-- Pane A: Voice (Clean minimal button only) -->
@@ -76,6 +90,15 @@
             </svg>
             <span id="voice-btn-text">Tap & Speak Address</span>
           </button>
+        </div>
+
+        <!-- Pane: Manual (type or use the keyboard's own voice typing) -->
+        <div id="loader-manual" class="loader-pane">
+          <button id="manual-add-btn" class="mic-btn" type="button">
+            <svg class="icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+            <span>Type an Address</span>
+          </button>
+          <p class="helper-hint">Type it, or tap the mic on your keyboard to dictate.</p>
         </div>
 
         <!-- Pane B: Camera / Photo Scan -->
@@ -104,8 +127,9 @@
           </p>
         </div>
 
-        <!-- Pane C: Paste / Type -->
+        <!-- Pane C: Manifest (paste) -->
         <div id="loader-paste" class="loader-pane">
+          <p class="helper-hint">Paste the manifest below, one address per line.</p>
           <textarea id="bulk-paste-input" class="bulk-textarea" placeholder="One address per line...&#10;8120 E Florentine Rd trunk&#10;3264 N Glassford Hill Rd Ste B front"></textarea>
           <button id="bulk-add-btn" class="btn btn-primary" type="button">Add Addresses</button>
         </div>
@@ -385,7 +409,7 @@
           <span class="section-label">Tools & Device</span>
 
           <label class="clean-toggle settings-row-box">
-            <span>Android Direct Nav Intent</span>
+            <span>Auto-start Google navigation <small style="display:block; font-weight:500; opacity:0.75;">Skips the map preview and starts turn-by-turn right away (Android)</small></span>
             <input id="direct-intent-toggle" type="checkbox" />
           </label>
 
@@ -400,6 +424,18 @@
             <div style="font-size:0.78rem; font-weight:700; color:var(--text-secondary); margin-bottom:6px;">Open on Android Phone</div>
             <div id="phone-qr-body" style="font-size:0.76rem; color:var(--text-muted);"></div>
           </div>
+        </div>
+
+        <!-- Section 4: Backup -->
+        <div class="settings-section">
+          <span class="section-label">Backup</span>
+          <div class="actions-two-col">
+            <button id="backup-btn" class="btn" type="button">Back Up</button>
+            <button id="restore-btn" class="btn" type="button">Restore</button>
+          </div>
+          <input id="restore-file-input" type="file" accept=".json,application/json" hidden />
+          <div id="backup-status" class="backup-status">No backup yet</div>
+          <p class="helper-hint" style="margin:0;">Back Up downloads your route, shift history and settings as one file (your Gemini key is not included). Restore loads that file back.</p>
 
           <div id="settings-version" class="app-version settings-version"></div>
         </div>
