@@ -1705,3 +1705,38 @@ svg.icon {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.3; }
 }
+
+/* Icon tabs (Voice · Manual · Scan · Manifest) */
+.segmented-tabs {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.seg-tab {
+  height: 52px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.seg-tab .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.seg-tab-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.seg-tab:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.backup-status {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}

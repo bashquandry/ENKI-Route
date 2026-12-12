@@ -60,3 +60,28 @@ suggest the likely correct address using the driver's area/GPS.
 - ~1–2 s per lookup; respect Nominatim's 1 request/second if it's used as a fallback.
 - Upgrade path if the free check misses too often: Google Address Validation API (paid key) behind
   a Netlify Function, the same server piece as the cloud backup above.
+
+## Scan (turned off in v1.19)
+
+**Status:** The Scan tab is disabled. Photo OCR of shipping labels was unreliable (the built-in
+reader picks up sender addresses, reference numbers and misspellings). The code is still in
+scanner.js, just hidden.
+
+**Options to decide between**
+- **Barcode reader:** note the UPS 1Z barcode holds only the tracking number, not the address.
+  The 2D "bullseye" (MaxiCode) holds at least the ZIP, but phone browsers can't read it reliably.
+  A barcode reader would likely need a lookup step (tracking number → address), which isn't public.
+- **Refine label scanning:** the Gemini (AI) path already reads labels far better than the
+  built-in reader; could require it, add a crop-to-label step, and show the result in the
+  Confirm Stop popup one label at a time.
+- Re-enable: remove `disabled` from the Scan tab in index.html.
+
+## Manifest (turned off in v1.19)
+
+**Status:** The Manifest tab (formerly "Paste") is disabled. The paste box and parser still work.
+
+**Open question:** how a driver gets manifest text onto the phone. Today it would mean
+photographing the manifest in an AI app, converting it to text, copying, and pasting —
+too many steps. Decide on a real source (e.g. carrier export, shared file, or scan) first.
+- Re-enable: remove `disabled` from the Manifest tab in index.html. The pane already says
+  "Paste the manifest below, one address per line."

@@ -35,6 +35,9 @@ const STORAGE_KEY = 'routehud_state_v1';
 // Shift logs live under their own key so the frequently-saved route state stays small,
 // and a full log history can never block saving a delivery.
 const LOGS_KEY = 'routehud_logs_v1';
+// When the last backup file was downloaded (its own key, so the route/log shapes don't change)
+const BACKUP_META_KEY = 'routehud_backup_meta_v1';
+const BACKUP_FILE_NAME = 'ENKI-Route-backup.json';
 
 const CARRIER_COLORS = {
   'UPS': '#f59e0b',
@@ -105,9 +108,9 @@ let leafletLayerGroup = null;
 let mapAutoPinInFlight = false;
 let voiceLoaderInstance = null;
 
-// App version shown on the start screen and in Settings.
-// Keep in step with CACHE_NAME in sw.js (enki-route-vN) on every release.
-const APP_VERSION = 18;
+// App version shown on the start screen and in Settings: "1.N".
+// N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
+const APP_VERSION = '1.19';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -792,8 +795,7 @@ function renderDriveHUD() {
           <h1 class="hud-hero-brand"><span class="hero-enki">ENKI</span> <span class="hero-route">Route</span></h1>
           <div class="empty-actions-grid">
             <button class="action-card-btn primary" data-empty-go="voice" type="button">Add by Voice</button>
-            <button class="action-card-btn" data-empty-go="camera" type="button">Scan Screen or Labels</button>
-            <button class="action-card-btn" data-empty-go="paste" type="button">Paste Address List</button>
+            <button class="action-card-btn" data-empty-go="manual" type="button">Type an Address</button>
           </div>
         </div>
         <footer class="hud-epigraph">
@@ -805,7 +807,10 @@ function renderDriveHUD() {
     `;
 
     container.querySelectorAll('[data-empty-go]').forEach((btn) => {
-      btn.addEventListener('click', () => switchView('stops', btn.dataset.emptyGo));
+      btn.addEventListener('click', () => {
+        switchView('stops', btn.dataset.emptyGo);
+        if (btn.dataset.emptyGo === 'manual') openManualAddModal();
+      });
     });
     return;
   }
@@ -1766,6 +1771,111 @@ async function clearAllStops() {
   autoDetectLocation();
 }
 
+/* ==========================================
+   BACKUP & RESTORE (manual file download / pick)
+   ========================================== */
+function formatBackupTime(ts) {
+  return new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+function renderBackupStatus() {
+  const el = document.getElementById('backup-status');
+  if (!el) return;
+  let meta = null;
+  try {
+    meta = JSON.parse(localStorage.getItem(BACKUP_META_KEY) || 'null');
+  } catch {
+    meta = null;
+  }
+  el.textContent = meta && typeof meta.lastBackupAt === 'number'
+    ? `Last backup: ${formatBackupTime(meta.lastBackupAt)}`
+    : 'No backup yet';
+}
+
+/** Download route + shift history + settings as one JSON file (Gemini key left out). */
+function downloadBackup() {
+  saveState();
+  saveLogs();
+  let savedState = {};
+  let savedLogs = [];
+  try {
+    savedState = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') || {};
+    savedLogs = JSON.parse(localStorage.getItem(LOGS_KEY) || '[]') || [];
+  } catch {
+    showToast('Could not read saved data for backup');
+    return;
+  }
+  delete savedState.geminiApiKey;
+
+  const now = Date.now();
+  const backup = {
+    kind: 'enki-route-backup',
+    backupFormat: 1,
+    appVersion: APP_VERSION,
+    createdAt: now,
+    state: savedState,
+    logs: Array.isArray(savedLogs) ? savedLogs : []
+  };
+
+  const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = BACKUP_FILE_NAME;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+
+  try {
+    localStorage.setItem(BACKUP_META_KEY, JSON.stringify({ lastBackupAt: now }));
+  } catch {
+    // status line just won't update
+  }
+  renderBackupStatus();
+  showToast(`Backup downloaded (${backup.logs.length} shift log${backup.logs.length === 1 ? '' : 's'})`);
+}
+
+/** Read a picked backup file, confirm, then replace saved data and reload so loadState() validates it. */
+async function restoreFromBackupFile(file) {
+  if (!file) return;
+  let backup;
+  try {
+    backup = JSON.parse(await file.text());
+  } catch {
+    showToast('That file is not an ENKI Route backup');
+    return;
+  }
+  const valid = backup && backup.kind === 'enki-route-backup'
+    && backup.state && typeof backup.state === 'object' && Array.isArray(backup.logs);
+  if (!valid) {
+    showToast('That file is not an ENKI Route backup');
+    return;
+  }
+
+  // The confirm dialog sits under Settings, so close Settings first
+  document.getElementById('settings-modal')?.classList.remove('open');
+  const stopCount = Array.isArray(backup.state.stops) ? backup.state.stops.length : 0;
+  const when = typeof backup.createdAt === 'number' ? formatBackupTime(backup.createdAt) : 'unknown date';
+  const ok = await openConfirmDialog({
+    title: 'Restore Backup?',
+    message: `Backup from ${when}\n${stopCount} stop${stopCount === 1 ? '' : 's'} · ${backup.logs.length} shift log${backup.logs.length === 1 ? '' : 's'}\n\nThis replaces your current route, shift history and settings. Your Gemini key stays as it is.`,
+    confirmLabel: 'Restore',
+    danger: true
+  });
+  if (!ok) return;
+
+  const restoredState = { ...backup.state, geminiApiKey: state.geminiApiKey || '' };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(restoredState));
+    localStorage.setItem(LOGS_KEY, JSON.stringify(backup.logs));
+  } catch {
+    showToast('Phone storage refused the restore — nothing was changed');
+    return;
+  }
+  location.reload();
+}
+
 async function loadDemoRoute() {
   if (!state.areaLabel || state.areaLabel.includes('Boise')) {
     state.areaLabel = 'Prescott Valley, AZ 86314';
@@ -1796,7 +1906,7 @@ function openEditModal(stopId) {
   document.getElementById('edit-modal').classList.add('open');
 }
 
-function openVerifyAddModal(parsedItem, resumeVoiceAfter = false) {
+function openVerifyAddModal(parsedItem, resumeVoiceAfter = false, title = 'Confirm Stop') {
   modalMode = 'confirm-add';
   editingStopId = null;
   editingPkgZones = Array.isArray(parsedItem.pkgZones)
@@ -1804,7 +1914,7 @@ function openVerifyAddModal(parsedItem, resumeVoiceAfter = false) {
     : new Array(Math.max(1, parseInt(parsedItem.packages, 10) || 1)).fill(parsedItem.zone || '');
   confirmAddResumeVoice = resumeVoiceAfter;
 
-  document.getElementById('edit-modal-title').textContent = 'Confirm Stop';
+  document.getElementById('edit-modal-title').textContent = title;
   document.getElementById('edit-addr-input').value = parsedItem.rawAddress || '';
   document.getElementById('edit-note-input').value = parsedItem.note || '';
   document.getElementById('edit-delete-btn').textContent = 'Cancel';
@@ -1812,6 +1922,15 @@ function openVerifyAddModal(parsedItem, resumeVoiceAfter = false) {
 
   renderEditPackageZones();
   document.getElementById('edit-modal').classList.add('open');
+  if (!parsedItem.rawAddress) {
+    setTimeout(() => document.getElementById('edit-addr-input')?.focus(), 80);
+  }
+}
+
+/** Manual entry: the confirm popup with a blank address (type it or use keyboard voice typing). */
+function openManualAddModal() {
+  stopVoiceListening();
+  openVerifyAddModal({ rawAddress: '', note: '', packages: 1 }, false, 'Add Stop');
 }
 
 function syncEditZoneChips() {
@@ -1928,7 +2047,11 @@ function initApp() {
   });
 
   document.querySelectorAll('.seg-tab').forEach((tab) => {
-    tab.addEventListener('click', () => switchLoaderTab(tab.dataset.loader));
+    tab.addEventListener('click', () => {
+      if (tab.disabled) return;
+      switchLoaderTab(tab.dataset.loader);
+      if (tab.dataset.loader === 'manual') openManualAddModal();
+    });
   });
 
   document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
@@ -1998,6 +2121,20 @@ function initApp() {
   });
 
   document.getElementById('load-demo-btn')?.addEventListener('click', loadDemoRoute);
+
+  // Manual entry
+  document.getElementById('manual-add-btn')?.addEventListener('click', openManualAddModal);
+
+  // Backup & Restore
+  renderBackupStatus();
+  document.getElementById('backup-btn')?.addEventListener('click', downloadBackup);
+  const restoreInput = document.getElementById('restore-file-input');
+  document.getElementById('restore-btn')?.addEventListener('click', () => restoreInput?.click());
+  restoreInput?.addEventListener('change', async () => {
+    const file = restoreInput.files?.[0];
+    restoreInput.value = ''; // allow picking the same file again later
+    await restoreFromBackupFile(file);
+  });
 
   // Direct 1-Tap Batch First 10 Button in Stops View
   document.getElementById('batch-first10-btn')?.addEventListener('click', () => {
@@ -2321,7 +2458,7 @@ function initApp() {
         playFeedbackTone('add');
         showToast(merged > 0 ? 'Updated package count on stop' : 'Stop added');
       }
-      if (shouldResume && voiceLoaderInstance) {
+      if (shouldResume && voiceLoaderInstance && state.currentView === 'stops') {
         setTimeout(() => voiceLoaderInstance.start(), 220);
       }
       return;
