@@ -537,3 +537,21 @@ export function parseBulkPastedAddresses(text) {
     .map((line) => parseVoiceOrRawLine(line))
     .filter(Boolean);
 }
+
+/**
+ * Build a navigation link to a saved lat/lon point (the return hub),
+ * honoring the user's nav app choice (Waze / Google Maps / Android direct intent).
+ */
+export function buildCoordsNavUrl(coords, options = {}) {
+  if (!coords || typeof coords.lat !== 'number' || typeof coords.lon !== 'number') {
+    return 'https://www.google.com/maps';
+  }
+  const ll = `${coords.lat.toFixed(6)},${coords.lon.toFixed(6)}`;
+  if (options.navApp === 'waze') {
+    return `https://waze.com/ul?ll=${ll}&navigate=yes`;
+  }
+  if (options.useDirectIntent) {
+    return `google.navigation:q=${ll}&mode=d`;
+  }
+  return `https://www.google.com/maps/dir/?api=1&destination=${ll}&travelmode=driving`;
+}

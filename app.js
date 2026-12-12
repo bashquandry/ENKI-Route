@@ -4,6 +4,7 @@ import {
   buildFullAddressQuery,
   buildSingleStopMapsUrl,
   buildBatchMapsUrl,
+  buildCoordsNavUrl,
   parseBulkPastedAddresses,
   addressesLikelySame,
   CAR_ZONES,
@@ -66,6 +67,7 @@ const state = {
   previousOrderSnapshot: null,
   areaLabel: '',
   gpsCoords: null,
+  returnHub: null, // { lat, lon, savedAt } when "Return here" is on
   theme: 'night',
   navApp: 'google',
   carrier: 'UPS',
@@ -178,6 +180,9 @@ function loadState() {
     if (saved.activeStopId) state.activeStopId = saved.activeStopId;
     if (typeof saved.areaLabel === 'string') state.areaLabel = saved.areaLabel;
     if (saved.gpsCoords) state.gpsCoords = saved.gpsCoords;
+    if (saved.returnHub && typeof saved.returnHub.lat === 'number' && typeof saved.returnHub.lon === 'number') {
+      state.returnHub = saved.returnHub;
+    }
     if (saved.theme === 'day' || saved.theme === 'night') state.theme = saved.theme;
     if (saved.navApp === 'google' || saved.navApp === 'waze') state.navApp = saved.navApp;
     if (typeof saved.carrier === 'string') state.carrier = saved.carrier;
@@ -243,6 +248,7 @@ function saveState() {
         activeStopId: state.activeStopId,
         areaLabel: state.areaLabel,
         gpsCoords: state.gpsCoords,
+        returnHub: state.returnHub,
         theme: state.theme,
         navApp: state.navApp,
         carrier: state.carrier,
@@ -618,6 +624,50 @@ function openSingleStopInMaps(stop) {
   window.open(freshUrl, '_blank', 'noopener');
 }
 
+function openReturnHubInMaps() {
+  if (!state.returnHub) {
+    showToast('No return hub saved');
+    return;
+  }
+  const url = buildCoordsNavUrl(state.returnHub, {
+    navApp: state.navApp,
+    useDirectIntent: state.useDirectIntent
+  });
+  window.open(url, '_blank', 'noopener');
+}
+
+function totalPackageCount(stops) {
+  return stops.reduce((sum, s) => sum + (s.packages || 1), 0);
+}
+
+/**
+ * Quietly read the current GPS position and refresh the route area.
+ * Runs automatically when a new route starts; failures stay silent
+ * (the target button next to City/ZIP is the manual fallback).
+ */
+let autoLocateInFlight = false;
+async function autoDetectLocation() {
+  if (autoLocateInFlight) return;
+  autoLocateInFlight = true;
+  try {
+    const pos = await getCurrentGPSPosition(6000);
+    state.gpsCoords = { lat: pos.lat, lon: pos.lon };
+    try {
+      const label = await reverseGeocodeArea(pos.lat, pos.lon);
+      if (label) state.areaLabel = label;
+    } catch {
+      // keep the previous area label if the lookup fails (e.g. offline)
+    }
+    saveState();
+    renderAll();
+    if (state.areaLabel) showToast(`Location updated: ${state.areaLabel}`);
+  } catch {
+    // GPS denied / unavailable: user can still tap the target button or type City/ZIP
+  } finally {
+    autoLocateInFlight = false;
+  }
+}
+
 function openBatchInMaps(stopsSlice) {
   if (!stopsSlice || stopsSlice.length === 0) {
     showToast('No remaining stops to batch');
@@ -716,11 +766,13 @@ function renderDriveHUD() {
           All ${totalStops} stops have been marked delivered. Save this shift to your Log or add more stops.
         </p>
         <div class="empty-actions-grid">
-          <button class="action-card-btn primary" id="done-new-shift-btn" type="button">Save & Start New Shift</button>
+          ${state.returnHub ? `<button class="action-card-btn primary" id="done-return-hub-btn" type="button">Return to Hub ↗</button>` : ''}
+          <button class="action-card-btn ${state.returnHub ? '' : 'primary'}" id="done-new-shift-btn" type="button">Save & Start New Shift</button>
           <button class="action-card-btn" id="done-add-more-btn" type="button">Add More Stops</button>
         </div>
       </div>
     `;
+    container.querySelector('#done-return-hub-btn')?.addEventListener('click', openReturnHubInMaps);
     container.querySelector('#done-new-shift-btn')?.addEventListener('click', handleNewShiftClick);
     container.querySelector('#done-add-more-btn')?.addEventListener('click', () => switchView('stops', 'voice'));
     return;
@@ -766,6 +818,7 @@ function renderDriveHUD() {
   const currentZoneCounts = new Map(zoneCounts(current).map((x) => [x.zone, x.count]));
   const currentPkgCount = getPkgZones(current).length;
   const isWaze = state.navApp === 'waze';
+  const pendingPkgCount = totalPackageCount(getPendingStops());
   const shiftElapsedHtml = state.shiftStartedAt
     ? `<span id="hud-shift-elapsed">${escapeHtml(formatDuration(Date.now() - state.shiftStartedAt, { includeSeconds: false }))}</span> · `
     : '';
@@ -774,7 +827,7 @@ function renderDriveHUD() {
     <div class="hud-progress-strip">
       <div class="hud-progress-meta">
         <span class="hud-stop-counter">Stop ${overallStopNumber} of ${totalStops}</span>
-        <span>${shiftElapsedHtml}${pendingTotal} remaining</span>
+        <span>${shiftElapsedHtml}${pendingTotal} stops · ${pendingPkgCount} pkgs left</span>
       </div>
       <div class="progress-track">
         <div class="progress-fill" style="width:${pct}%;"></div>
@@ -946,6 +999,22 @@ function renderStopsView() {
   const heading = document.getElementById('stops-list-heading');
   if (heading) {
     heading.textContent = `Stops (${pending.length} Remaining · ${state.stops.length} Total)`;
+  }
+
+  const pkgSummary = document.getElementById('stops-pkg-summary');
+  if (pkgSummary) {
+    pkgSummary.textContent = state.stops.length > 0
+      ? `Packages: ${totalPackageCount(pending)} Remaining · ${totalPackageCount(state.stops)} Total`
+      : '';
+  }
+
+  const hubToggle = document.getElementById('return-hub-toggle');
+  if (hubToggle && !hubToggle.disabled) hubToggle.checked = Boolean(state.returnHub);
+  const hubStatus = document.getElementById('return-hub-status');
+  if (hubStatus && !hubToggle?.disabled) {
+    hubStatus.textContent = state.returnHub
+      ? `Hub saved ${new Date(state.returnHub.savedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} — button appears when all stops are done`
+      : 'Save this spot as your return hub';
   }
 
   const listEl = document.getElementById('stops-list');
@@ -1618,6 +1687,7 @@ async function handleNewShiftClick() {
   saveState();
   renderAll();
   showToast('Shift saved to Log — ready for new shift');
+  autoDetectLocation();
 }
 
 async function clearAllStops() {
@@ -1640,6 +1710,7 @@ async function clearAllStops() {
   saveState();
   renderAll();
   showToast('Shift wiped (no log saved)');
+  autoDetectLocation();
 }
 
 async function loadDemoRoute() {
@@ -1790,6 +1861,8 @@ function initApp() {
   loadState();
   applyTheme();
   renderAll();
+  // Empty route on open = new route: check where we are automatically
+  if (state.stops.length === 0) autoDetectLocation();
   requestWakeLock();
   initPassiveGPSWatch();
 
@@ -1825,8 +1898,7 @@ function initApp() {
 
   const detectGpsBtn = document.getElementById('detect-gps-btn');
   detectGpsBtn?.addEventListener('click', async () => {
-    const origText = detectGpsBtn.textContent;
-    detectGpsBtn.textContent = 'Locating...';
+    detectGpsBtn.classList.add('locating');
     detectGpsBtn.disabled = true;
     try {
       const pos = await getCurrentGPSPosition();
@@ -1839,8 +1911,36 @@ function initApp() {
     } catch (err) {
       showToast(err?.message || 'Could not detect GPS. Enter City/ZIP manually.');
     } finally {
-      detectGpsBtn.textContent = origText;
+      detectGpsBtn.classList.remove('locating');
       detectGpsBtn.disabled = false;
+    }
+  });
+
+  // "Return here" toggle: on = save current GPS position as the return hub
+  const hubToggle = document.getElementById('return-hub-toggle');
+  hubToggle?.addEventListener('change', async () => {
+    const hubStatus = document.getElementById('return-hub-status');
+    if (!hubToggle.checked) {
+      state.returnHub = null;
+      saveState();
+      renderAll();
+      showToast('Return hub cleared');
+      return;
+    }
+    hubToggle.disabled = true;
+    if (hubStatus) hubStatus.textContent = 'Reading GPS...';
+    try {
+      const pos = await getCurrentGPSPosition(8000);
+      state.returnHub = { lat: pos.lat, lon: pos.lon, savedAt: Date.now() };
+      state.gpsCoords = { lat: pos.lat, lon: pos.lon };
+      saveState();
+      showToast('Return hub saved at your current location');
+    } catch {
+      state.returnHub = null;
+      showToast('Could not read GPS — return hub not saved');
+    } finally {
+      hubToggle.disabled = false;
+      renderAll();
     }
   });
 
