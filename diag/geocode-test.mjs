@@ -3,12 +3,9 @@ import { chromium } from 'playwright';
 
 const SITE = 'https://stupendous-kleicha-0e6276.netlify.app/';
 const AREA = 'Prescott Valley, AZ 86314';
-const ADDRS = [
-  '6424 E Copperfield Dr', '6424 East Copperfield Drive',
-  '7879 N McWorter Pl', '7879 North MC Worter Place',
-  '8570 N River Run Rd', '8570 North River Run Road',
-  '7710 N Double Down Dr', '7710 North Double Down Drive'
-];
+const STREETS = ['6424 E Copperfield Dr', '7879 N McWorter Pl', '8570 N River Run Rd', '7710 N Double Down Dr'];
+const AREAS = ['Prescott Valley, AZ 86315', 'AZ 86315', 'Yavapai County, AZ 86315', 'Yavapai, AZ', 'Prescott Valley, AZ', 'Prescott, AZ 86315'];
+const ADDRS = STREETS.flatMap((st) => AREAS.map((ar) => `${st}, ${ar}`));
 
 const browser = await chromium.launch({ channel: 'chrome' });
 const page = await browser.newPage({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' });
@@ -40,10 +37,11 @@ console.log('area center:', JSON.stringify(center));
 const bias = center && typeof center.lat === 'number' ? center : { lat: 34.6, lon: -112.32 };
 
 for (const a of ADDRS) {
-  const q = `${a}, ${AREA}`;
+  const q = a;
   console.log(`\n=== ${a}`);
   const c = await withTimeout(page.evaluate((q) => window.__census(q), q), 20000);
   console.log(`  census     ${c.ms ?? '-'}ms  ${c.result}`);
+  if (a) continue;
   const ph = await withTimeout(page.evaluate((u) => window.__fetchJson(u), `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&limit=5&lang=en&lat=${bias.lat}&lon=${bias.lon}`), 20000);
   console.log(`  photon     ${ph.ms ?? '-'}ms  ` + (ph.result || ph.error || (ph.status ? 'HTTP ' + ph.status : (ph.data.features || []).map((f) => `${f.properties.osm_key}/${f.properties.type} ${f.properties.housenumber || ''} ${f.properties.street || f.properties.name || ''} (${f.properties.city || ''})`).join(' | ') || 'no features')));
   const nm = await withTimeout(page.evaluate((u) => window.__fetchJson(u), `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&q=${encodeURIComponent(q)}&countrycodes=us&limit=3`), 20000);
