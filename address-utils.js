@@ -206,7 +206,7 @@ function splitStreetParts(normalizedStreet) {
 
 /**
  * Street identity for route grouping: name without direction, plus suffix when known.
- * "8120 E Florentine Rd" and "8183 Florentine Rd" → { core: 'florentine', suffix: 'rd' } / { core: 'florentine', suffix: 'rd' }.
+ * "8120 E Florentine Rd" and "8183 Florentine Rd" → { core: 'florentine', suffix: 'rd', dirs: 'e' } / { core: 'florentine', suffix: 'rd', dirs: '' }.
  * N/S or E/W halves of one road share a key on purpose: they are the same physical road,
  * and the optimizer splits a street by distance anyway.
  */
@@ -214,7 +214,7 @@ export function streetGroupKey(rawAddress) {
   const d = parseDisplayAddress(rawAddress, '');
   const p = splitStreetParts(d.normalizedStreet);
   if (!p.core || p.core.length < 3) return null;
-  return { core: p.core, suffix: p.suffix };
+  return { core: p.core, suffix: p.suffix, dirs: p.dirs };
 }
 
 /** Unit without its label, so "Ste B", "Suite B", "#B" and "Unit B" all compare as "b". */

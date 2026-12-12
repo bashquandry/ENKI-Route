@@ -1186,6 +1186,9 @@ svg.icon {
 }
 
 .map-pin-icon {
+  box-sizing: border-box;
+  white-space: nowrap;
+  padding: 0 4px;
   background: #1e293b;
   color: #f8fafc;
   border: 2px solid #f8fafc;
@@ -1203,6 +1206,11 @@ svg.icon {
   color: #04131d;
   border-color: #ffffff;
   transform: scale(1.16);
+}
+
+.map-pin-icon.approx {
+  border-style: dashed;
+  border-color: #fbbf24;
 }
 
 .map-pin-icon.done {
