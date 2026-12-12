@@ -30,7 +30,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Confirm each address** (optional, in Settings): every new stop opens a popup to check the address, zones, package count and note before it's added.
 - **Address check (v1.24):** every new stop is checked. First the free US Census lookup; if it doesn't confirm that exact house number on that street, Google is asked (with your own key, see below). An exact match is pinned automatically and written the way Google has it (fixes "Yavapai" city names). Anything else is marked **⚠ Check** in the Stops list and on the Drive screen; tap it to pick the right address from Google's suggestions, or keep it as entered. Typing an address (Add / Confirm / Edit) shows Google suggestions as you type.
 - **Duplicate detection:** adding an address that's already on the route asks whether it's another package for that stop (+1) instead of a new stop.
-- **Route City / ZIP** box (or the GPS button to fill it from your location) so short addresses are found in the right town.
+- **Route City / ZIP** box (or the GPS button to fill it from your location) so short addresses are found in the right town. Only the city and state are added to addresses (v1.24): the box's ZIP is where you were when it was set, and a wrong ZIP made Google Maps / Waze fail to find a street.
 - **Return here:** saves your current spot (e.g. the hub) as the place to navigate back to at the end of the route.
 - *Scan* (photo/label OCR) and *Manifest* (paste a list) are turned off for now while they're reworked — see [TODO.md](TODO.md).
 
