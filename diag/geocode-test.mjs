@@ -3,9 +3,9 @@ import { chromium } from 'playwright';
 
 const SITE = 'https://stupendous-kleicha-0e6276.netlify.app/';
 const AREA = 'Prescott Valley, AZ 86314';
-const STREETS = ['6424 E Copperfield Dr', '7879 N McWorter Pl', '8570 N River Run Rd', '7710 N Double Down Dr'];
-const AREAS = ['Prescott Valley, AZ 86315', 'AZ 86315', 'Yavapai County, AZ 86315', 'Yavapai, AZ', 'Prescott Valley, AZ', 'Prescott, AZ 86315'];
-const ADDRS = STREETS.flatMap((st) => AREAS.map((ar) => `${st}, ${ar}`));
+const STREETS = [];
+const AREAS = [];
+const ADDRS = ['4600 Silver Hill Rd, Washington, DC 20233', '7501 E Civic Cir, Prescott Valley, AZ 86314', '1600 Pennsylvania Ave NW, Washington, DC 20500'];
 
 const browser = await chromium.launch({ channel: 'chrome' });
 const page = await browser.newPage({ userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' });
@@ -20,7 +20,7 @@ await page.evaluate(() => {
     const cb = '__diag' + Math.random().toString(36).slice(2);
     const s = document.createElement('script');
     const t0 = performance.now();
-    window[cb] = (d) => { const m = d?.result?.addressMatches?.[0]; resolve({ ms: Math.round(performance.now() - t0), result: m ? `${m.matchedAddress} @ ${m.coordinates.y},${m.coordinates.x}` : 'no match' }); };
+    window[cb] = (d) => { console.log('RAW', JSON.stringify(d).slice(0, 400)); const m = d?.result?.addressMatches?.[0]; resolve({ ms: Math.round(performance.now() - t0), result: m ? `${m.matchedAddress} @ ${m.coordinates.y},${m.coordinates.x}` : 'no match' }); };
     s.onerror = () => resolve({ ms: Math.round(performance.now() - t0), result: 'SCRIPT ERROR (blocked or failed)' });
     s.src = `https://geocoding.geo.census.gov/geocoder/locations/onelineaddress?address=${encodeURIComponent(q)}&benchmark=Public_AR_Current&format=jsonp&callback=${cb}`;
     document.head.appendChild(s);
