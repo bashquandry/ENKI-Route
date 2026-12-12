@@ -110,7 +110,7 @@ let voiceLoaderInstance = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.20';
+const APP_VERSION = '1.21';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -673,13 +673,36 @@ function showToast(message, onUndo = null) {
 /* ==========================================
    GOOGLE MAPS LAUNCHERS (FRESH LINKS ALWAYS)
    ========================================== */
+/**
+ * Open a navigation link. On Android, a plain google.com/maps or waze.com link can make
+ * the phone ask which app to use; wrapping it in an intent that names the app's package
+ * opens Google Maps or Waze directly (and falls back to the web link if it isn't installed).
+ */
+const ANDROID_NAV_PACKAGES = [
+  { prefix: 'https://www.google.com/maps', pkg: 'com.google.android.apps.maps' },
+  { prefix: 'https://waze.com/ul', pkg: 'com.waze' }
+];
+
+function launchNavUrl(url) {
+  const isAndroid = /Android/i.test(navigator.userAgent || '');
+  const target = isAndroid && ANDROID_NAV_PACKAGES.find((t) => url.startsWith(t.prefix));
+  if (target) {
+    const u = new URL(url);
+    window.location.href =
+      `intent://${u.host}${u.pathname}${u.search}#Intent;scheme=https;package=${target.pkg};` +
+      `S.browser_fallback_url=${encodeURIComponent(url)};end`;
+    return;
+  }
+  launchNavUrl(url);
+}
+
 function openSingleStopInMaps(stop) {
   if (!stop) return;
   const freshUrl = buildSingleStopMapsUrl(stop, state.areaLabel, {
     navApp: state.navApp,
     useDirectIntent: state.useDirectIntent
   });
-  window.open(freshUrl, '_blank', 'noopener');
+  launchNavUrl(freshUrl);
 }
 
 function openReturnHubInMaps() {
@@ -691,7 +714,7 @@ function openReturnHubInMaps() {
     navApp: state.navApp,
     useDirectIntent: state.useDirectIntent
   });
-  window.open(url, '_blank', 'noopener');
+  launchNavUrl(url);
 }
 
 function totalPackageCount(stops) {
@@ -733,7 +756,7 @@ function openBatchInMaps(stopsSlice) {
   }
   const batch = stopsSlice.slice(0, 10);
   const url = buildBatchMapsUrl(batch, state.areaLabel, state.gpsCoords);
-  window.open(url, '_blank', 'noopener');
+  launchNavUrl(url);
 }
 
 /* ==========================================

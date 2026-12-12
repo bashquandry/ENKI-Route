@@ -392,8 +392,15 @@ export function buildSingleStopMapsUrl(stop, areaLabel = '', options = false) {
   const useDirectIntent = typeof options === 'boolean' ? options : Boolean(options?.useDirectIntent);
 
   if (navApp === 'waze') {
-    const cleanWazeDest = stripUnitDesignators(dest);
-    return `https://waze.com/ul?q=${encodeURIComponent(cleanWazeDest || dest)}&navigate=yes`;
+    // Waze often ignores an address-only link with navigate=yes, so send the stop's map
+    // position too when we have it (Waze then navigates there). Without a position, open
+    // Waze's search for the address so the driver can pick the result.
+    const cleanWazeDest = encodeURIComponent(stripUnitDesignators(dest) || dest);
+    if (typeof stop?.lat === 'number' && typeof stop?.lon === 'number') {
+      const ll = `${stop.lat.toFixed(6)},${stop.lon.toFixed(6)}`;
+      return `https://waze.com/ul?q=${cleanWazeDest}&ll=${ll}&navigate=yes`;
+    }
+    return `https://waze.com/ul?q=${cleanWazeDest}`;
   }
 
   if (useDirectIntent) {
