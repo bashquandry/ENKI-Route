@@ -110,7 +110,7 @@ let voiceLoaderInstance = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.19';
+const APP_VERSION = '1.20';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -462,6 +462,7 @@ async function offerMergeDuplicateStops() {
         keep.lat = dup.lat;
         keep.lon = dup.lon;
         keep.geocodedQuery = dup.geocodedQuery;
+        keep.geoPrecision = dup.geoPrecision;
       }
       removeIds.add(dup.id);
     }
@@ -596,7 +597,8 @@ async function addStopsWithDuplicateCheck(newItems) {
       done: false,
       lat: typeof item.lat === 'number' ? item.lat : undefined,
       lon: typeof item.lon === 'number' ? item.lon : undefined,
-      geocodedQuery: item.geocodedQuery || undefined
+      geocodedQuery: item.geocodedQuery || undefined,
+      geoPrecision: item.geoPrecision || undefined
     };
     syncStopPackages(newStop);
     state.stops.push(newStop);
@@ -1425,12 +1427,13 @@ function initOrUpdateMap() {
   const allOrdered = [...pending, ...done];
   const locatedCount = allOrdered.filter((s) => typeof s.lat === 'number').length;
   const missingCount = allOrdered.length - locatedCount;
+  const approxCount = allOrdered.filter((s) => typeof s.lat === 'number' && s.geoPrecision === 'street').length;
 
   const summaryEl = document.getElementById('map-summary-text');
   if (summaryEl) {
     summaryEl.textContent = allOrdered.length === 0
       ? 'Route Preview · No stops'
-      : `Route Preview · ${locatedCount}/${allOrdered.length} pinned`;
+      : `Route Preview · ${locatedCount}/${allOrdered.length} pinned${approxCount ? ` · ${approxCount} street only` : ''}`;
   }
 
   const mapLocateBtn = document.getElementById('map-locate-all-btn');
@@ -1463,53 +1466,88 @@ function initOrUpdateMap() {
     routeLineCoords.push([state.gpsCoords.lat, state.gpsCoords.lon]);
   }
 
+  // Stops on the same spot (units in one building, or several houses the geocoder could only
+  // place on the street) share one pin, so none of them hide under another.
+  const pinGroups = new Map();
   allOrdered.forEach((stop, idx) => {
     if (typeof stop.lat !== 'number' || typeof stop.lon !== 'number') return;
-    const isCurrent = !stop.done && stop.id === state.activeStopId;
-    const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
-
-    if (!stop.done) {
-      routeLineCoords.push([stop.lat, stop.lon]);
-    }
+    if (!stop.done) routeLineCoords.push([stop.lat, stop.lon]);
     boundsPoints.push([stop.lat, stop.lon]);
+    const key = `${stop.lat.toFixed(5)},${stop.lon.toFixed(5)}`;
+    if (!pinGroups.has(key)) pinGroups.set(key, []);
+    pinGroups.get(key).push({ stop, num: idx + 1 });
+  });
+
+  for (const group of pinGroups.values()) {
+    const { stop: lead } = group[0];
+    const isCurrent = group.some(({ stop }) => !stop.done && stop.id === state.activeStopId);
+    const allDone = group.every(({ stop }) => stop.done);
+    const approx = group.some(({ stop }) => stop.geoPrecision === 'street');
+    const numbers = group.filter(({ stop }) => !stop.done).map(({ num }) => num);
+    let label;
+    if (allDone) label = group.length > 1 ? `✓${group.length}` : '✓';
+    else if (numbers.length === 1) label = String(numbers[0]);
+    else if (numbers.length === 2) label = `${numbers[0]},${numbers[1]}`;
+    else label = `${numbers[0]}+${numbers.length - 1}`;
+    const width = Math.max(28, 12 + label.length * 8);
 
     const icon = window.L.divIcon({
       className: '',
-      html: `<div class="map-pin-icon ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''}" style="width:28px;height:28px;">${stop.done ? '✓' : idx + 1}</div>`,
-      iconSize: [28, 28],
-      iconAnchor: [14, 14]
+      html: `<div class="map-pin-icon ${isCurrent ? 'current' : ''} ${allDone ? 'done' : ''} ${approx ? 'approx' : ''}" style="width:${width}px;height:28px;">${label}</div>`,
+      iconSize: [width, 28],
+      iconAnchor: [width / 2, 14]
     });
 
-    const marker = window.L.marker([stop.lat, stop.lon], { icon });
+    const marker = window.L.marker([lead.lat, lead.lon], { icon });
     const popupDiv = document.createElement('div');
-    popupDiv.innerHTML = `
-      <div style="font-weight:800; font-size:0.98rem; margin-bottom:4px;">#${idx + 1}: ${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}</div>
-      <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">
-        ${stop.packages || 1} pkg${(stop.packages || 1) > 1 ? 's' : ''}${zoneSummary(stop) ? ` · ${escapeHtml(zoneSummary(stop))}` : ''}
-      </div>
-      <div style="display:flex; gap:6px; margin-top:6px;">
-        <button id="pop-hud-btn" style="padding:6px 10px; border-radius:0; border:none; background:#0ea5e9; color:#04131d; font-weight:800; cursor:pointer;">Show in Drive</button>
-        <button id="pop-maps-btn" style="padding:6px 10px; border-radius:0; border:none; background:#2563eb; color:#fff; font-weight:700; cursor:pointer;">${state.navApp === 'waze' ? 'Waze ↗' : 'Maps ↗'}</button>
-      </div>
-    `;
-    popupDiv.querySelector('#pop-hud-btn')?.addEventListener('click', () => {
-      if (stop.done) {
-        stop.done = false;
-        delete stop.deliveredAt;
-        delete stop.splitMs;
-      }
-      state.activeStopId = stop.id;
-      saveState();
-      renderAll();
-      switchView('drive');
-    });
-    popupDiv.querySelector('#pop-maps-btn')?.addEventListener('click', () => {
-      openSingleStopInMaps(stop);
+    if (group.length > 1) {
+      const head = document.createElement('div');
+      head.style.cssText = 'font-size:0.78rem; font-weight:700; margin-bottom:6px;';
+      head.textContent = approx
+        ? `${group.length} stops on this pin — the map only found the street, not each house`
+        : `${group.length} stops at this spot`;
+      popupDiv.appendChild(head);
+    } else if (approx) {
+      const head = document.createElement('div');
+      head.style.cssText = 'font-size:0.78rem; font-weight:700; margin-bottom:6px;';
+      head.textContent = 'Approximate — the map only found the street';
+      popupDiv.appendChild(head);
+    }
+
+    group.forEach(({ stop, num }, i) => {
+      const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+      const item = document.createElement('div');
+      if (i > 0) item.style.cssText = 'border-top:1px solid rgba(127,127,127,0.35); margin-top:8px; padding-top:8px;';
+      item.innerHTML = `
+        <div style="font-weight:800; font-size:0.98rem; margin-bottom:4px;">${stop.done ? '✓' : `#${num}`}: ${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}${disp.unit ? ` · ${escapeHtml(disp.unit)}` : ''}</div>
+        <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">
+          ${stop.packages || 1} pkg${(stop.packages || 1) > 1 ? 's' : ''}${zoneSummary(stop) ? ` · ${escapeHtml(zoneSummary(stop))}` : ''}
+        </div>
+        <div style="display:flex; gap:6px; margin-top:6px;">
+          <button data-act="hud" style="padding:6px 10px; border-radius:0; border:none; background:#0ea5e9; color:#04131d; font-weight:800; cursor:pointer;">Show in Drive</button>
+          <button data-act="maps" style="padding:6px 10px; border-radius:0; border:none; background:#2563eb; color:#fff; font-weight:700; cursor:pointer;">${state.navApp === 'waze' ? 'Waze ↗' : 'Maps ↗'}</button>
+        </div>
+      `;
+      item.querySelector('[data-act="hud"]')?.addEventListener('click', () => {
+        if (stop.done) {
+          stop.done = false;
+          delete stop.deliveredAt;
+          delete stop.splitMs;
+        }
+        state.activeStopId = stop.id;
+        saveState();
+        renderAll();
+        switchView('drive');
+      });
+      item.querySelector('[data-act="maps"]')?.addEventListener('click', () => {
+        openSingleStopInMaps(stop);
+      });
+      popupDiv.appendChild(item);
     });
 
-    marker.bindPopup(popupDiv);
+    marker.bindPopup(popupDiv, { maxHeight: 320 });
     leafletLayerGroup.addLayer(marker);
-  });
+  }
 
   if (routeLineCoords.length >= 2) {
     const poly = window.L.polyline(routeLineCoords, {
@@ -2474,6 +2512,7 @@ function initApp() {
       delete stop.lat;
       delete stop.lon;
       delete stop.geocodedQuery;
+      delete stop.geoPrecision;
     } else {
       stop.rawAddress = newAddr;
     }

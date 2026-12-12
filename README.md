@@ -3,7 +3,7 @@
 A free, offline-capable Progressive Web App (PWA) for delivery drivers, built for an Android phone on a dash mount. Load your stops by voice while you load the car, put them in a good order, then drive the route from a big, high-contrast heads-up display.
 
 **Live app:** https://stupendous-kleicha-0e6276.netlify.app/
-**Current version:** v1.19
+**Current version:** v1.20
 
 ---
 
@@ -35,7 +35,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 
 ### Route order
 - Keep your own order, or **drag ⋮⋮** in the Stops list to reorder.
-- **Optimize Route:** geocodes every stop (US Census, Photon, Nominatim — all free, no key), gets real driving times from the public OSRM road network, and orders the stops with nearest-neighbour + 2-opt improvement. Works offline with straight-line (Haversine) estimates if OSRM can't be reached.
+- **Optimize Route:** geocodes every stop (US Census, Photon, Nominatim — all free, no key), gets real driving times from the public OSRM road network, and orders the stops with nearest-neighbour + 2-opt improvement. Stops on the same street are driven in house-number order. If a geocoder only finds the street (not the house), the stop is marked "street only" and placed by its house number between its neighbours instead of being moved out of order. Works offline with straight-line (Haversine) estimates if OSRM can't be reached.
 - Before optimizing, it offers to **merge duplicate stops** (packages, zones and notes are combined).
 - **Restore Previous Stop Order** undoes an optimize.
 - Optimization settings: start with the closest stop, keep same-street stops together, **Tighten Route** (an extra improvement pass), start from GPS or the first stop, and open-ended or loop-back routes.
@@ -47,7 +47,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 
 ### Stops, map and shift log
 - **Stops** tab: full list with package totals, edit (address, zones, package count, note), delete, mark undelivered, and drag to reorder.
-- **Preview** tab: map (Leaflet + OpenStreetMap) with numbered pins for every stop; each pin can open the stop in Maps/Waze or change its status.
+- **Preview** tab: map (Leaflet + OpenStreetMap) with numbered pins for every stop; each pin can open the stop in Maps/Waze or change its status. Stops at the same spot (units in one building, or street-only pins) share one pin labelled with all their numbers (e.g. `4,5` or `7+3`); street-only pins have a dashed yellow outline.
 - **New Shift** saves the finished route to the **Log** and clears it; **Reset Shift** clears without saving.
 - **Log** tab: one card per shift with date, time window, carrier, area, total time, average time between deliveries, delivered/incomplete counts and packages. **Details** shows each stop with its delivery time and split.
 

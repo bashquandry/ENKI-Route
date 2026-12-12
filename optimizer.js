@@ -267,8 +267,48 @@ function queryNominatimRateLimited(nomUrl) {
   return next;
 }
 
+/** What a lookup for this query must match: house number and street name (core, no direction/suffix). */
+function expectedAddressParts(cleanQuery) {
+  const d = parseDisplayAddress(cleanQuery, '');
+  const key = streetGroupKey(cleanQuery);
+  return {
+    house: d.houseNumber && d.houseNumber !== 'STOP' ? houseDigits(d.houseNumber) : '',
+    core: key ? key.core : ''
+  };
+}
+
+/** "123A" and "123" are the same building for matching purposes. */
+function houseDigits(value) {
+  const m = String(value || '').match(/\d+/);
+  return m ? m[0] : '';
+}
+
+/** Street core of a geocoder's street name ("East Florentine Road" → "florentine"). */
+function streetCoreOf(name) {
+  if (!name) return '';
+  const key = streetGroupKey(`1 ${name}`);
+  return key ? key.core : '';
+}
+
+/**
+ * Grade one geocoder result against the address asked for:
+ * 'house' = the house number was found on the right street,
+ * 'street' = only the right street was found (point is somewhere along it),
+ * null = anything else (a town, a business, another street) — not used.
+ */
+function gradeResult(expect, { houseNumber, streetName, isStreetFeature }) {
+  const core = streetCoreOf(streetName);
+  if (expect.core && core && core !== expect.core) return null;
+  const house = houseDigits(houseNumber);
+  if (house && core && (!expect.house || house === expect.house)) return 'house';
+  if (isStreetFeature && core) return 'street';
+  return null;
+}
+
 /**
  * Internal network lookup for a single cleaned query string, deduplicated across the entire app!
+ * Returns { lat, lon, geocodedQuery, precision: 'house' | 'street' } or null.
+ * A street-only match is kept only if no source finds the house.
  */
 async function resolveQueryCoordinates(cleanQuery, biasLat, biasLon) {
   if (inFlightByQuery.has(cleanQuery)) {
@@ -280,11 +320,18 @@ async function resolveQueryCoordinates(cleanQuery, biasLat, biasLon) {
       if (typeof biasLat !== 'number' || typeof biasLon !== 'number') return true;
       return haversineKm(biasLat, biasLon, lat, lon) <= maxKm;
     };
+    const distFromBias = (lat, lon) =>
+      typeof biasLat === 'number' && typeof biasLon === 'number' ? haversineKm(biasLat, biasLon, lat, lon) : 0;
+    const expect = expectedAddressParts(cleanQuery);
+    let streetOnly = null;
+    const keepStreetOnly = (lat, lon) => {
+      if (!streetOnly) streetOnly = { lat, lon, geocodedQuery: cleanQuery, precision: 'street' };
+    };
 
-    // 1. US Census TIGER/Line (parallel-safe, exact block interpolation)
-    const censusHit = await geocodeViaUSCensusJSONP(cleanQuery, 3300);
+    // 1. US Census TIGER/Line (parallel-safe, house-level interpolation along the block)
+    const censusHit = await geocodeViaUSCensusJSONP(cleanQuery, 5500);
     if (censusHit && isWithinLocalRadius(censusHit.lat, censusHit.lon, 48)) {
-      return { lat: censusHit.lat, lon: censusHit.lon, geocodedQuery: cleanQuery };
+      return { lat: censusHit.lat, lon: censusHit.lon, geocodedQuery: cleanQuery, precision: 'house' };
     }
 
     // 2. Komoot Photon (parallel-safe, fast OSM index for newer subdivisions not in Census yet!)
@@ -296,43 +343,57 @@ async function resolveQueryCoordinates(cleanQuery, biasLat, biasLon) {
       const res = await fetchWithTimeout(photonUrl, {}, 3000);
       if (res.ok) {
         const data = await res.json();
-        const features = data?.features || [];
-        // Prefer features that include a house number or street within 38km
-        let best = null;
-        let bestScore = Infinity;
-        for (const f of features) {
+        let bestHouse = null;
+        let bestStreet = null;
+        for (const f of data?.features || []) {
           const [lon, lat] = f.geometry?.coordinates || [];
           if (typeof lat !== 'number' || !isWithinLocalRadius(lat, lon, 38)) continue;
-          const dist = typeof biasLat === 'number' ? haversineKm(biasLat, biasLon, lat, lon) : 0;
-          const penalty = f.properties?.housenumber ? 0 : 5;
-          if (dist + penalty < bestScore) {
-            bestScore = dist + penalty;
-            best = { lat, lon };
-          }
+          const p = f.properties || {};
+          const isStreetFeature = p.osm_key === 'highway' || p.type === 'street';
+          const grade = gradeResult(expect, {
+            houseNumber: p.housenumber,
+            streetName: p.housenumber ? p.street : (isStreetFeature ? p.name : p.street),
+            isStreetFeature
+          });
+          if (!grade) continue;
+          const cand = { lat, lon, d: distFromBias(lat, lon) };
+          if (grade === 'house' && (!bestHouse || cand.d < bestHouse.d)) bestHouse = cand;
+          if (grade === 'street' && (!bestStreet || cand.d < bestStreet.d)) bestStreet = cand;
         }
-        if (best) {
-          return { lat: best.lat, lon: best.lon, geocodedQuery: cleanQuery };
+        if (bestHouse) {
+          return { lat: bestHouse.lat, lon: bestHouse.lon, geocodedQuery: cleanQuery, precision: 'house' };
         }
+        if (bestStreet) keepStreetOnly(bestStreet.lat, bestStreet.lon);
       }
     } catch {
       // continue to Nominatim fallback
     }
 
     // 3. Strictly-bounded Nominatim (rate-limited queue so it never stalls on 30+ stop routes)
-    let nomUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(cleanQuery)}&countrycodes=us&limit=3`;
+    let nomUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&q=${encodeURIComponent(cleanQuery)}&countrycodes=us&limit=3`;
     if (typeof biasLat === 'number' && typeof biasLon === 'number') {
       const d = 0.32;
       nomUrl += `&viewbox=${(biasLon - d).toFixed(4)},${(biasLat + d).toFixed(4)},${(biasLon + d).toFixed(4)},${(biasLat - d).toFixed(4)}&bounded=1`;
     }
     const arr = await queryNominatimRateLimited(nomUrl);
-    if (Array.isArray(arr) && arr.length > 0) {
-      const hit = arr.find((item) => isWithinLocalRadius(parseFloat(item.lat), parseFloat(item.lon), 42));
-      if (hit) {
-        return { lat: parseFloat(hit.lat), lon: parseFloat(hit.lon), geocodedQuery: cleanQuery };
+    if (Array.isArray(arr)) {
+      for (const item of arr) {
+        const lat = parseFloat(item.lat);
+        const lon = parseFloat(item.lon);
+        if (!Number.isFinite(lat) || !isWithinLocalRadius(lat, lon, 42)) continue;
+        const a = item.address || {};
+        const isStreetFeature = item.category === 'highway' || item.addresstype === 'road';
+        const grade = gradeResult(expect, {
+          houseNumber: a.house_number,
+          streetName: a.road || (isStreetFeature ? item.name : ''),
+          isStreetFeature
+        });
+        if (grade === 'house') return { lat, lon, geocodedQuery: cleanQuery, precision: 'house' };
+        if (grade === 'street') keepStreetOnly(lat, lon);
       }
     }
 
-    return null;
+    return streetOnly;
   })();
 
   inFlightByQuery.set(cleanQuery, task);
@@ -344,8 +405,9 @@ async function resolveQueryCoordinates(cleanQuery, biasLat, biasLon) {
 }
 
 /**
- * Geocode a single stop and store `{ lat, lon, geocodedQuery }` directly on the stop object.
+ * Geocode a single stop and store `{ lat, lon, geocodedQuery, geoPrecision }` directly on the stop object.
  * Reuses cached coordinates instantaneously without ever wiping `geocodedQuery`!
+ * A failed re-lookup (forceRefresh) keeps the stop's earlier pin rather than losing it.
  */
 export async function geocodeStop(stop, { areaLabel = '', biasLat = null, biasLon = null, forceRefresh = false } = {}) {
   const fullQuery = buildFullAddressQuery(stop, areaLabel);
@@ -361,7 +423,7 @@ export async function geocodeStop(stop, { areaLabel = '', biasLat = null, biasLo
     if (typeof biasLat !== 'number' || haversineKm(biasLat, biasLon, stop.lat, stop.lon) <= 45) {
       // Preserve geocodedQuery so cached stops NEVER get wiped on subsequent runs!
       stop.geocodedQuery = cleanQuery;
-      return { lat: stop.lat, lon: stop.lon, geocodedQuery: cleanQuery };
+      return { lat: stop.lat, lon: stop.lon, geocodedQuery: cleanQuery, precision: stop.geoPrecision };
     }
   }
 
@@ -370,13 +432,8 @@ export async function geocodeStop(stop, { areaLabel = '', biasLat = null, biasLo
     stop.lat = resolved.lat;
     stop.lon = resolved.lon;
     stop.geocodedQuery = resolved.geocodedQuery;
+    stop.geoPrecision = resolved.precision;
     return resolved;
-  }
-
-  if (forceRefresh) {
-    delete stop.lat;
-    delete stop.lon;
-    delete stop.geocodedQuery;
   }
   return null;
 }
@@ -480,6 +537,11 @@ function fallbackSeconds(a, b) {
   return ((haversineKm(a.lat, a.lon, b.lat, b.lon) * ROAD_FACTOR) / DEFAULT_SPEED_KMH) * 3600;
 }
 
+/** True when a stop's pin is only "somewhere on the street", not the house itself. */
+function isStreetOnlyPin(stop) {
+  return stop.geoPrecision === 'street';
+}
+
 /** Order points along the direction they mostly spread in (works for straight and gently curving streets). */
 function sortAlongStreet(entries) {
   if (entries.length <= 1) return entries;
@@ -504,12 +566,67 @@ function sortAlongStreet(entries) {
 }
 
 /**
+ * Where to plan a stop from. A street-only pin is moved to where its house number falls
+ * between the nearest exactly-pinned neighbours on the same run (or onto the nearest one).
+ */
+function planningPoints(runStops, houseNums, isApproximate) {
+  const precise = [];
+  runStops.forEach((stop, i) => {
+    if (!isApproximate(stop)) precise.push(i);
+  });
+  return runStops.map((stop, i) => {
+    if (!isApproximate(stop) || precise.length === 0) return { lat: stop.lat, lon: stop.lon };
+    let before = -1;
+    let after = -1;
+    for (const p of precise) {
+      if (p < i) before = p;
+      else if (after === -1) after = p;
+    }
+    if (before === -1) return { lat: runStops[after].lat, lon: runStops[after].lon };
+    if (after === -1) return { lat: runStops[before].lat, lon: runStops[before].lon };
+    const h0 = houseNums[before];
+    const h1 = houseNums[after];
+    const f = h1 !== h0 ? Math.min(1, Math.max(0, (houseNums[i] - h0) / (h1 - h0))) : 0.5;
+    const A = runStops[before];
+    const B = runStops[after];
+    return { lat: A.lat + (B.lat - A.lat) * f, lon: A.lon + (B.lon - A.lon) * f };
+  });
+}
+
+/** Split an ordered street into runs wherever two exactly-pinned neighbours are far apart. */
+function splitIntoRuns(ordered, runs, isApproximate) {
+  let current = [];
+  let lastPrecise = null;
+  for (const e of ordered) {
+    if (!isApproximate(e.stop)) {
+      if (lastPrecise && haversineKm(lastPrecise.lat, lastPrecise.lon, e.stop.lat, e.stop.lon) > RUN_GAP_KM) {
+        runs.push(current);
+        current = [];
+      }
+      lastPrecise = e.stop;
+    }
+    current.push(e);
+  }
+  if (current.length) runs.push(current);
+}
+
+function makeRun(entries, isApproximate = isStreetOnlyPin) {
+  const stops = entries.map((e) => e.stop);
+  const points = planningPoints(stops, entries.map((e) => e.houseNum), isApproximate);
+  return { stops, points, first: stops[0], last: stops[stops.length - 1] };
+}
+
+/**
  * Build street runs. With groupStreets off, every stop is its own run.
- * Each run: { stops: [...in driving order], first, last }.
+ * Each run: { stops: [...in driving order], points: [planning {lat, lon} per stop], first, last }.
+ *
+ * On one street (and one direction half, e.g. "N" or "S"), stops are ordered by house number,
+ * which is reliable even when a geocoder only found the street. Pins are used to split the
+ * street where it has a real gap, and to order stops that have no house number.
  */
 export function buildStreetRuns(locatedStops, { groupStreets = true } = {}) {
   if (!groupStreets) {
-    return locatedStops.map((stop) => ({ stops: [stop], first: stop, last: stop }));
+    return locatedStops.map((stop) => makeRun([{ stop, houseNum: 0 }]));
   }
 
   const byKey = new Map();
@@ -522,44 +639,63 @@ export function buildStreetRuns(locatedStops, { groupStreets = true } = {}) {
       continue;
     }
     if (!byKey.has(key.core)) byKey.set(key.core, []);
-    byKey.get(key.core).push({ stop, houseNum, suffix: key.suffix });
+    byKey.get(key.core).push({ stop, houseNum, suffix: key.suffix, dirs: key.dirs || '' });
   }
+
+  const groupBy = (entries, field) => {
+    // A stop that left out the suffix/direction joins the only one given on that street.
+    const given = [...new Set(entries.map((e) => e[field]).filter(Boolean))];
+    const out = new Map();
+    for (const e of entries) {
+      const k = e[field] || (given.length === 1 ? given[0] : '');
+      if (!out.has(k)) out.set(k, []);
+      out.get(k).push(e);
+    }
+    return [...out.values()];
+  };
+
+  // Stops saved before pins were graded have no geoPrecision. If different houses on one
+  // street share the exact same pin, the geocoder only found the street: treat them that way.
+  const stacked = new Set();
+  for (const entries of byKey.values()) {
+    const housesAt = new Map();
+    for (const e of entries) {
+      const k = `${e.stop.lat.toFixed(5)},${e.stop.lon.toFixed(5)}`;
+      if (!housesAt.has(k)) housesAt.set(k, []);
+      housesAt.get(k).push(e);
+    }
+    for (const group of housesAt.values()) {
+      if (new Set(group.map((e) => e.houseNum)).size > 1) group.forEach((e) => stacked.add(e.stop));
+    }
+  }
+  const isApproximate = (stop) => isStreetOnlyPin(stop) || stacked.has(stop);
 
   const runs = [];
   for (const entries of byKey.values()) {
     // "Florentine" (no suffix said) joins "Florentine Rd"; "Florentine Rd" and "Florentine Ct" stay apart.
-    const suffixes = [...new Set(entries.map((e) => e.suffix).filter(Boolean))];
-    const bySuffix = new Map();
-    for (const e of entries) {
-      const sfx = e.suffix || (suffixes.length === 1 ? suffixes[0] : '');
-      if (!bySuffix.has(sfx)) bySuffix.set(sfx, []);
-      bySuffix.get(sfx).push(e);
-    }
-
-    for (const streetEntries of bySuffix.values()) {
-      const ordered = sortAlongStreet(streetEntries);
-      let current = [];
-      for (const e of ordered) {
-        const prev = current[current.length - 1];
-        if (prev && haversineKm(prev.lat, prev.lon, e.stop.lat, e.stop.lon) > RUN_GAP_KM) {
-          runs.push(current);
-          current = [];
+    for (const streetEntries of groupBy(entries, 'suffix')) {
+      for (const halfEntries of groupBy(streetEntries, 'dirs')) {
+        const numbered = halfEntries.filter((e) => e.houseNum > 0);
+        const unnumbered = halfEntries.filter((e) => !(e.houseNum > 0));
+        if (numbered.length) {
+          splitIntoRuns(numbered.slice().sort((a, b) => a.houseNum - b.houseNum), runs, isApproximate);
         }
-        current.push(e.stop);
+        if (unnumbered.length) {
+          splitIntoRuns(sortAlongStreet(unnumbered), runs, isApproximate);
+        }
       }
-      if (current.length) runs.push(current);
     }
   }
-  for (const stop of loose) runs.push([stop]);
+  for (const stop of loose) runs.push([{ stop, houseNum: 0 }]);
 
-  return runs.map((stops) => ({ stops, first: stops[0], last: stops[stops.length - 1] }));
+  return runs.map((entries) => makeRun(entries, isApproximate));
 }
 
 /** Seconds spent driving within a run (first to last stop). */
 function runInternalSeconds(run) {
   let total = 0;
-  for (let i = 1; i < run.stops.length; i++) {
-    total += Math.max(MIN_SECONDS_BETWEEN_SAME_STREET_STOPS, fallbackSeconds(run.stops[i - 1], run.stops[i]));
+  for (let i = 1; i < run.points.length; i++) {
+    total += Math.max(MIN_SECONDS_BETWEEN_SAME_STREET_STOPS, fallbackSeconds(run.points[i - 1], run.points[i]));
   }
   return total;
 }
@@ -755,16 +891,17 @@ export async function optimizeRemainingStops(
   // point), which keeps more routes under the road-time service's size limit; then expand to
   // the [origin, run0.first, run0.last, ...] layout the planner uses.
   const uniquePoints = [origin];
-  const indexOfStop = new Map();
-  const pointIndex = (stop) => {
-    if (!indexOfStop.has(stop)) {
-      indexOfStop.set(stop, uniquePoints.length);
-      uniquePoints.push(stop);
+  const indexOfPoint = new Map();
+  const pointIndex = (pt) => {
+    const key = `${pt.lat.toFixed(6)},${pt.lon.toFixed(6)}`;
+    if (!indexOfPoint.has(key)) {
+      indexOfPoint.set(key, uniquePoints.length);
+      uniquePoints.push(pt);
     }
-    return indexOfStop.get(stop);
+    return indexOfPoint.get(key);
   };
   const layout = [0];
-  for (const run of runs) layout.push(pointIndex(run.first), pointIndex(run.last));
+  for (const run of runs) layout.push(pointIndex(run.points[0]), pointIndex(run.points[run.points.length - 1]));
   const uniqueMatrix = await buildTravelCostMatrix(uniquePoints);
   const matrix = layout.map((i) => layout.map((j) => uniqueMatrix[i][j]));
 
