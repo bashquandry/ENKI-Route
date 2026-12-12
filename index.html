@@ -113,8 +113,21 @@
         <!-- Integrated Delivery Area Bar -->
         <div class="area-row">
           <input id="area-input" class="text-input" type="text" placeholder="Route City / ZIP (e.g. Prescott Valley, AZ 86314)" autocomplete="off" />
-          <button id="detect-gps-btn" class="btn" type="button">Use GPS</button>
+          <button id="detect-gps-btn" class="btn icon-square-btn" type="button" title="Use my current location" aria-label="Use my current location">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="7"></circle>
+              <circle cx="12" cy="12" r="2.5"></circle>
+              <line x1="12" y1="1.5" x2="12" y2="5"></line>
+              <line x1="12" y1="19" x2="12" y2="22.5"></line>
+              <line x1="1.5" y1="12" x2="5" y2="12"></line>
+              <line x1="19" y1="12" x2="22.5" y2="12"></line>
+            </svg>
+          </button>
         </div>
+        <label class="clean-toggle return-hub-row">
+          <input id="return-hub-toggle" type="checkbox" />
+          <span>Return here <small id="return-hub-status" class="return-hub-status">Save this spot as your return hub</small></span>
+        </label>
       </div>
 
       <!-- 2. Route & Shift Controls (Ordered: New Shift, Reset Shift, Optimize Route, Batch First #) -->
@@ -143,6 +156,7 @@
           <h2 id="stops-list-heading" class="section-label">Stops (0)</h2>
           <span style="font-size:0.75rem; color:var(--text-muted);">Drag ⋮⋮ to reorder</span>
         </div>
+        <div id="stops-pkg-summary" class="stops-pkg-summary"></div>
         <div id="stops-list" class="stops-list"></div>
       </div>
     </section>
@@ -386,6 +400,8 @@
             <div style="font-size:0.78rem; font-weight:700; color:var(--text-secondary); margin-bottom:6px;">Open on Android Phone</div>
             <div id="phone-qr-body" style="font-size:0.76rem; color:var(--text-muted);"></div>
           </div>
+
+          <div id="settings-version" class="app-version settings-version"></div>
         </div>
       </div>
 

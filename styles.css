@@ -1635,3 +1635,73 @@ svg.icon {
 .hud-zone-selector {
   padding-top: 14px;
 }
+
+/* App version label (start screen + Settings) */
+.app-version {
+  display: block;
+  margin-top: 6px;
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  opacity: 0.75;
+  letter-spacing: 0.04em;
+}
+
+.settings-version {
+  text-align: center;
+  padding: 14px 0 4px;
+}
+
+.btn-maps-batch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Square icon-only button (target / use-GPS) */
+.icon-square-btn {
+  width: 48px;
+  min-width: 48px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.icon-square-btn .icon {
+  width: 22px;
+  height: 22px;
+}
+
+/* Return-hub toggle under the City/ZIP + GPS row */
+.return-hub-row {
+  padding-top: 10px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.return-hub-status {
+  display: block;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* Package totals line under the Stops heading */
+.stops-pkg-summary {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin: -2px 0 8px;
+}
+
+.stops-pkg-summary:empty {
+  display: none;
+}
+
+.icon-square-btn.locating .icon {
+  animation: gps-pulse 0.9s ease-in-out infinite;
+}
+
+@keyframes gps-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
