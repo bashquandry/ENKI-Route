@@ -1,5 +1,7 @@
 import {
   parseDisplayAddress,
+  stopDisplay,
+  splitUnit,
   isSameStreet,
   buildSingleStopMapsUrl,
   buildBatchMapsUrl,
@@ -34,7 +36,6 @@ import {
   suggestAddresses,
   resolveSuggestion,
   newSuggestSession,
-  addressIdentity,
   testGoogleKey,
   googleProblem,
   setLookupRangeMiles,
@@ -450,7 +451,7 @@ function askDuplicateAddressDecision(existingStop, incomingItem) {
     const yesBtn = document.getElementById('dup-yes-btn');
     const noBtn = document.getElementById('dup-no-btn');
 
-    const disp = parseDisplayAddress(existingStop.rawAddress, state.areaLabel);
+    const disp = stopDisplay(existingStop, state.areaLabel);
     const curPkgs = existingStop.packages || 1;
     const addPkgs = incomingItem.packages || 1;
 
@@ -482,7 +483,7 @@ async function offerMergeDuplicateStops() {
   if (groups.length === 0) return 0;
 
   const lines = groups.map((group) => {
-    const disp = parseDisplayAddress(group[0].rawAddress, state.areaLabel);
+    const disp = stopDisplay(group[0], state.areaLabel);
     const pkgs = group.reduce((sum, s) => sum + (s.packages || 1), 0);
     return `• ${disp.houseNumber} ${disp.streetName}${disp.unit ? ' ' + disp.unit : ''} — ${group.length} stops, ${pkgs} pkg${pkgs > 1 ? 's' : ''}`;
   });
@@ -752,7 +753,7 @@ async function addStopsWithDuplicateCheck(newItems) {
     const raw = String(item.rawAddress || '').trim();
     if (!raw) continue;
 
-    const existing = state.stops.find((s) => !s.done && addressesLikelySame(s.rawAddress, raw));
+    const existing = state.stops.find((s) => !s.done && addressesLikelySame(s.rawAddress, raw, s.unit, item.unit));
 
     if (existing) {
       const isMultiple = await askDuplicateAddressDecision(existing, item);
@@ -779,6 +780,7 @@ async function addStopsWithDuplicateCheck(newItems) {
     const newStop = {
       id: uid(),
       rawAddress: raw,
+      unit: String(item.unit || '').trim(), // its own field (v1.29): shown and used for duplicates, never looked up or navigated to
       zone: item.zone || '',
       note: item.note || '',
       packages: Math.max(1, parseInt(item.packages, 10) || 1),
@@ -819,7 +821,7 @@ function undoLastAdd() {
   for (const action of [...actions].reverse()) {
     const stop = state.stops.find((s) => s.id === action.stopId);
     if (!stop) continue;
-    const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+    const disp = stopDisplay(stop, state.areaLabel);
     const label = `${disp.houseNumber} ${disp.streetName}`;
     if (action.type === 'add') {
       if (stop.done) continue; // never silently remove a delivered stop
@@ -951,6 +953,8 @@ function switchView(viewName, loaderSubTab = null) {
     switchLoaderTab(loaderSubTab);
   }
 
+  if (viewName === 'log') renderShiftLogs();
+
   if (viewName === 'map') {
     fitMapOnNextDraw = true;
     setTimeout(() => {
@@ -1037,7 +1041,7 @@ function renderDriveHUD() {
 
   // Case 3: Active Stop HUD (or a delivered stop opened for Undeliver)
   const shown = viewing || current;
-  const disp = parseDisplayAddress(shown.rawAddress, state.areaLabel);
+  const disp = stopDisplay(shown, state.areaLabel);
   const overallStopNumber = viewing ? doneCount : doneCount + pendingIndex + 1;
   const pct = Math.round((doneCount / totalStops) * 100);
   const pendingBatchCount = Math.min(10, pendingTotal - pendingIndex);
@@ -1053,7 +1057,7 @@ function renderDriveHUD() {
   `;
 
   if (viewing) {
-    const cur = current ? parseDisplayAddress(current.rawAddress, state.areaLabel) : null;
+    const cur = current ? stopDisplay(current, state.areaLabel) : null;
     nextCardHtml = `
       <div class="hud-next-card">
         <div class="hud-next-header">
@@ -1065,7 +1069,7 @@ function renderDriveHUD() {
       </div>
     `;
   } else if (next) {
-    const nextDisp = parseDisplayAddress(next.rawAddress, state.areaLabel);
+    const nextDisp = stopDisplay(next, state.areaLabel);
     const sameSt = isSameStreet(current, next, state.areaLabel);
     const eyebrowText = sameSt ? 'Same Street — Next Stop' : 'Up Next';
     nextCardHtml = `
@@ -1355,7 +1359,7 @@ function renderStopsView() {
   listEl.innerHTML = orderedDisplay
     .map((stop, idx) => {
       const isCurrent = !stop.done && stop.id === state.activeStopId;
-      const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+      const disp = stopDisplay(stop, state.areaLabel);
 
       return `
         <div class="stop-row ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''} ${isUnverified(stop) ? 'unverified' : ''}" data-stop-id="${escapeHtml(stop.id)}" data-pending="${!stop.done}">
@@ -1747,7 +1751,7 @@ function initOrUpdateMap() {
     }
 
     group.forEach(({ stop, num }, i) => {
-      const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+      const disp = stopDisplay(stop, state.areaLabel);
       const item = document.createElement('div');
       item.className = 'map-pop-item';
       item.innerHTML = `
@@ -1891,7 +1895,7 @@ function renderShiftLogs() {
             ${log.startedAt ? `<div class="log-shift-start">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
             ${(log.stops || [])
               .map((s, idx) => {
-                const d = parseDisplayAddress(s.rawAddress, log.areaLabel);
+                const d = stopDisplay(s, log.areaLabel);
                 const delivClock = s.done && s.deliveredAt ? formatClockTime(s.deliveredAt) : '';
                 const splitStr = s.done && typeof s.splitMs === 'number' ? `+${formatDuration(s.splitMs)}` : '';
                 return `
@@ -1955,7 +1959,8 @@ function renderAll() {
   renderCarrierBadge();
   renderDriveHUD();
   renderStopsView();
-  renderShiftLogs();
+  // The Log is built only when it's on screen (it holds every saved shift); opening it builds it
+  if (state.currentView === 'log') renderShiftLogs();
   if (state.currentView === 'map') {
     initOrUpdateMap();
   }
@@ -2017,6 +2022,7 @@ async function handleNewShiftClick() {
     totalPackages,
     stops: state.stops.map((s) => ({
       rawAddress: s.rawAddress,
+      unit: s.unit || '',
       zone: s.zone || '',
       pkgZones: getPkgZones(s),
       note: s.note || '',
@@ -2214,7 +2220,7 @@ function resetAddressAssist(stop, { autoSuggest = false } = {}) {
   hideAddrSuggestions();
   setAddrStatus('');
   const placeBtn = document.getElementById('edit-place-on-map-btn');
-  if (placeBtn) placeBtn.hidden = !stop || stop.done;
+  if (placeBtn) placeBtn.hidden = !stop || stop.done || stop.addrCheck === 'ok'; // only ⚠ / unchecked stops
   if (stop?.addrCheck === 'ok') {
     const by = { google: ' by Google', 'google-pick': ' (picked from Google)', manual: ' (placed on map)', demo: ' (demo stop)' }[stop.addrSource] || '';
     setAddrStatus(`✓ Address verified${by}`, 'ok');
@@ -2277,7 +2283,7 @@ async function pickAddrSuggestion(suggestion) {
   if (!suggestion) return;
   const input = document.getElementById('edit-addr-input');
   setAddrStatus('Getting exact location...', '');
-  const result = await resolveSuggestion(suggestion, { unit: addressIdentity(input.value).unit });
+  const result = await resolveSuggestion(suggestion, { unit: '' }); // fills the address box only; the Unit box stays
   if (!result.verified) {
     setAddrStatus("That suggestion isn't a house address. Pick another or type the number.", 'warn');
     return;
@@ -2306,6 +2312,7 @@ function openEditModal(stopId) {
 
   document.getElementById('edit-modal-title').textContent = 'Edit Stop';
   document.getElementById('edit-addr-input').value = stop.rawAddress;
+  document.getElementById('edit-unit-input').value = stop.unit || '';
   document.getElementById('edit-note-input').value = stop.note || '';
   document.getElementById('edit-delete-btn').textContent = 'Delete';
   document.getElementById('edit-save-btn').textContent = 'Save';
@@ -2325,6 +2332,7 @@ function openVerifyAddModal(parsedItem, resumeVoiceAfter = false, title = 'Confi
 
   document.getElementById('edit-modal-title').textContent = title;
   document.getElementById('edit-addr-input').value = parsedItem.rawAddress || '';
+  document.getElementById('edit-unit-input').value = parsedItem.unit || '';
   document.getElementById('edit-note-input').value = parsedItem.note || '';
   document.getElementById('edit-delete-btn').textContent = 'Cancel';
   document.getElementById('edit-save-btn').textContent = 'Add Stop';
@@ -2904,8 +2912,11 @@ function initApp() {
   });
 
   document.getElementById('edit-save-btn')?.addEventListener('click', async () => {
-    const newAddr = document.getElementById('edit-addr-input').value.trim();
+    let newAddr = document.getElementById('edit-addr-input').value.trim();
+    let newUnit = document.getElementById('edit-unit-input').value.trim();
     const newNote = document.getElementById('edit-note-input').value.trim();
+    // A unit typed into the address box (Unit box empty) is moved to the Unit field
+    if (!newUnit) ({ address: newAddr, unit: newUnit } = splitUnit(newAddr));
     if (!newAddr) {
       showToast('Address cannot be empty');
       return;
@@ -2917,6 +2928,7 @@ function initApp() {
       closeEditModal(false);
       const item = {
         rawAddress: newAddr,
+        unit: newUnit,
         zone: editingPkgZones.find(Boolean) || '',
         pkgZones: editingPkgZones.slice(),
         note: newNote,
@@ -2950,6 +2962,7 @@ function initApp() {
     } else {
       stop.rawAddress = newAddr;
     }
+    stop.unit = newUnit;
     stop.note = newNote;
     syncStopPackages(stop, editingPkgZones.slice());
 
