@@ -60,7 +60,7 @@ async function buildTravelCostMatrix(points) {
             row.map((val, j) =>
               typeof val === 'number' && val >= 0
                 ? val
-                : (haversineKm(points[i].lat, points[i].lon, points[j].lat, points[j].lon) * 1.35 / 40) * 3600
+                : fallbackSeconds(points[i], points[j])
             )
           );
         }
@@ -70,15 +70,8 @@ async function buildTravelCostMatrix(points) {
     }
   }
 
-  const matrix = Array.from({ length: n }, () => new Array(n).fill(0));
-  for (let i = 0; i < n; i++) {
-    for (let j = 0; j < n; j++) {
-      if (i === j) continue;
-      const km = haversineKm(points[i].lat, points[i].lon, points[j].lat, points[j].lon) * 1.35;
-      matrix[i][j] = (km / 40) * 3600;
-    }
-  }
-  return matrix;
+  // Offline / OSRM unavailable: straight-line distance × road factor at average speed
+  return points.map((p, i) => points.map((q, j) => (i === j ? 0 : fallbackSeconds(p, q))));
 }
 
 /* ==========================================

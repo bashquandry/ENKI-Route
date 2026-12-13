@@ -1233,11 +1233,6 @@ svg.icon {
   transform: scale(1.16);
 }
 
-.map-pin-icon.approx {
-  border-style: dashed;
-  border-color: #fbbf24;
-}
-
 .map-pin-icon.done {
   background: #10b981;
   color: #042117;
@@ -1590,17 +1585,6 @@ svg.icon {
   display: flex;
 }
 
-.toast-undo-btn {
-  background: var(--enki-teal);
-  color: var(--enki-teal-fg);
-  border: none;
-  border-radius: 0;
-  padding: 6px 12px;
-  font-weight: 800;
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-
 /* Per-package car zones (edit modal, shown when a stop has 2+ packages) */
 .pkg-zone-list {
   flex-direction: column;
@@ -1784,7 +1768,6 @@ svg.icon {
   color: var(--text-secondary);
 }
 .addr-check-status.ok { color: var(--done-green); }
-.addr-check-status.warn { color: var(--zone-amber); }
 
 .addr-suggest-list {
   display: flex;
@@ -1831,14 +1814,6 @@ svg.icon {
   line-height: 1;
   padding: 0;
   cursor: pointer;
-}
-.hud-pill-warn {
-  border: 1px solid #ef4444;
-  color: #ef4444;
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-  font-weight: 800;
 }
 .key-row { display: flex; gap: 8px; }
 .key-row .text-input { flex: 1; }

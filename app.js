@@ -105,8 +105,7 @@ const state = {
 };
 
 let wakeLockSentinel = null;
-let undoSnapshot = null;
-let undoTimer = null;
+let toastTimer = null;
 
 // Edit / Verify-Add Modal State
 let modalMode = 'edit'; // 'edit' | 'confirm-add'
@@ -788,22 +787,16 @@ function undoLastAdd() {
   return labels.length ? labels.join(', ') : null;
 }
 
-function showToast(message, onUndo = null) {
+function showToast(message) {
   const bar = document.getElementById('toast-bar');
   const txt = document.getElementById('toast-text');
-  const undoBtn = document.getElementById('toast-undo-btn');
-  if (!bar || !txt || !undoBtn) return;
+  if (!bar || !txt) return;
 
   txt.textContent = message;
-  undoSnapshot = onUndo;
-  undoBtn.style.display = onUndo ? 'inline-block' : 'none';
   bar.classList.add('visible');
 
-  clearTimeout(undoTimer);
-  undoTimer = setTimeout(() => {
-    bar.classList.remove('visible');
-    undoSnapshot = null;
-  }, 4800);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => bar.classList.remove('visible'), 4800);
 }
 
 /* ==========================================
@@ -1702,8 +1695,7 @@ function initOrUpdateMap() {
     routeLineCoords.push([state.gpsCoords.lat, state.gpsCoords.lon]);
   }
 
-  // Stops on the same spot (units in one building, or several houses the geocoder could only
-  // place on the street) share one pin, so none of them hide under another.
+  // Stops on the same spot (e.g. units in one building) share one pin, so none hide under another.
   const pinGroups = new Map();
   allOrdered.forEach((stop, idx) => {
     const loc = locationOf(stop);
@@ -1719,7 +1711,6 @@ function initOrUpdateMap() {
     const { stop: lead } = group[0];
     const isCurrent = group.some(({ stop }) => !stop.done && stop.id === state.activeStopId);
     const allDone = group.every(({ stop }) => stop.done);
-    const approx = group.some(({ stop }) => stop.geoPrecision === 'street');
     const numbers = group.filter(({ stop }) => !stop.done).map(({ num }) => num);
     let label;
     if (allDone) label = group.length > 1 ? `✓${group.length}` : '✓';
@@ -1730,7 +1721,7 @@ function initOrUpdateMap() {
 
     const icon = window.L.divIcon({
       className: '',
-      html: `<div class="map-pin-icon ${isCurrent ? 'current' : ''} ${allDone ? 'done' : ''} ${approx ? 'approx' : ''}" style="width:${width}px;height:28px;">${label}</div>`,
+      html: `<div class="map-pin-icon ${isCurrent ? 'current' : ''} ${allDone ? 'done' : ''}" style="width:${width}px;height:28px;">${label}</div>`,
       iconSize: [width, 28],
       iconAnchor: [width / 2, 14]
     });
@@ -1740,14 +1731,7 @@ function initOrUpdateMap() {
     if (group.length > 1) {
       const head = document.createElement('div');
       head.style.cssText = 'font-size:0.78rem; font-weight:700; margin-bottom:6px;';
-      head.textContent = approx
-        ? `${group.length} stops on this pin — the map only found the street, not each house`
-        : `${group.length} stops at this spot`;
-      popupDiv.appendChild(head);
-    } else if (approx) {
-      const head = document.createElement('div');
-      head.style.cssText = 'font-size:0.78rem; font-weight:700; margin-bottom:6px;';
-      head.textContent = 'Approximate — the map only found the street';
+      head.textContent = `${group.length} stops at this spot`;
       popupDiv.appendChild(head);
     }
 
@@ -2836,15 +2820,6 @@ function initApp() {
   document.getElementById('map-locate-all-btn')?.addEventListener('click', () => {
     const unchecked = state.stops.some((s) => !s.done && s.addrCheck === undefined);
     pinAllStopsOnMap({ recheck: !unchecked });
-  });
-
-  // Toast Undo
-  document.getElementById('toast-undo-btn')?.addEventListener('click', () => {
-    if (typeof undoSnapshot === 'function') {
-      undoSnapshot();
-      undoSnapshot = null;
-    }
-    document.getElementById('toast-bar')?.classList.remove('visible');
   });
 
   // Edit / Confirm-Add Modal Events
