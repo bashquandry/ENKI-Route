@@ -21,7 +21,8 @@ no build step, no npm dependencies. Hosted on Netlify, deployed from `main`.
 - Each stop's `pkgZones` (one car zone per package) is the source of truth; `packages` and
   `zone` are derived. Change them only through the helpers in address-utils.js
   (`syncStopPackages`, `addPackagesToStop`, `setStopPackageCount`).
-- No API keys in code. The Gemini key is entered by the user in Settings only.
+- No API keys in code. The Gemini and Google Maps keys are entered by the user in Settings only,
+  stay on the phone, and are left out of backup files.
 - The app must keep working offline (e.g. OSRM falls back to Haversine distance).
 
 ## Module boundaries (agreed 2026-12-12)
