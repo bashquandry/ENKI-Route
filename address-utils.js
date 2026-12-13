@@ -1,4 +1,5 @@
-// Address parsing, HUD formatting, normalization for duplicate detection, OCR extraction, and Google Maps URLs
+// Address text helpers: voice/typed line parsing, HUD display parts, duplicate detection,
+// per-package car zones, navigation links (Maps / Waze / Batch) and manifest/OCR text parsing.
 
 const STREET_SUFFIXES = new Set([
   'ST', 'STREET', 'AVE', 'AV', 'AVENUE', 'RD', 'ROAD', 'DR', 'DRIVE',
@@ -341,65 +342,6 @@ export function isSameStreet(stopA, stopB, defaultArea = '') {
   return a.normalizedStreet === b.normalizedStreet;
 }
 
-/**
- * Strict check whether an address string already includes an explicit City/State or 5-digit ZIP.
- * IMPORTANT: Does NOT confuse trailing street suffixes/directionals like "Ct" (Court), "NE" (Northeast),
- * "La" (Lane), or "Al" (Alley) with US state codes!
- */
-export function hasExplicitLocality(rawAddress) {
-  const s = String(rawAddress || '').trim();
-  // 1. Explicit 5-digit US ZIP at the end
-  if (/\b\d{5}(?:-\d{4})?\s*$/.test(s)) return true;
-
-  // 2. Requires a comma separating the street from "City, ST" or ", ST"
-  const commaParts = s.split(',').map((p) => p.trim()).filter(Boolean);
-  if (commaParts.length >= 2) {
-    const lastPart = commaParts[commaParts.length - 1].toUpperCase();
-    // Ignore if last comma part is just an Apt/Unit
-    if (/^(?:APT|APARTMENT|STE|SUITE|UNIT|BLDG|FL|LOT|#)\b/.test(lastPart)) {
-      return false;
-    }
-    // Match either "ID" or "BOISE ID" after a comma
-    const stMatch = lastPart.match(/^(?:[A-Z.\s-]+\s+)?([A-Z]{2})$/);
-    if (stMatch && US_STATES.has(stMatch[1])) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Build full address query with Route City/ZIP context attached when needed.
- */
-/**
- * The Route City box without its ZIP: "Prescott Valley, AZ 86314" → "Prescott Valley, AZ".
- * That ZIP is only where the driver was when it was set; a route crosses ZIPs, and a wrong ZIP
- * makes Google Maps, Waze and the lookups miss addresses. If no city is left (just "AZ 86315"),
- * the ZIP is kept.
- */
-export function areaForAddresses(areaLabel = '') {
-  const area = String(areaLabel || '').trim();
-  const noZip = area.replace(/[\s,]*\b\d{5}(?:-\d{4})?\s*$/, '').replace(/[\s,]+$/, '').trim();
-  const cityLeft = noZip.replace(/(?:^|,|\s)[A-Z]{2}$/i, '').replace(/[\s,]+$/, '').trim();
-  return cityLeft ? noZip : area;
-}
-
-export function buildFullAddressQuery(stop, areaLabel = '') {
-  const raw = String(stop?.rawAddress || '').trim();
-  if (!raw) return '';
-  const area = areaForAddresses(areaLabel);
-  if (!area || hasExplicitLocality(raw)) {
-    return raw;
-  }
-  return `${raw}, ${area}`;
-}
-
-/**
- * Build SINGLE-STOP navigation link for either Google Maps or Waze.
- * - Google Maps: Uses `/maps/search/?api=1&query=...` (normal single-pin map view, never multi-stop)
- *   or `google.navigation:q=...` when useDirectIntent is enabled.
- * - Waze: Uses `https://waze.com/ul?q=...&navigate=yes` (stripping Apt/Suite tokens so Waze locates the street cleanly).
- */
 /**
  * NAVIGATION ADDRESS (agreed 2026-12-12): Google Maps and Waze get just the house number and
  * street, e.g. "8117 N Sunset Ridge". They search near the driver and offer choices when unsure.
