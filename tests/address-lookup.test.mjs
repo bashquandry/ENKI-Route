@@ -125,3 +125,14 @@ test('Route City ZIP and county are never sent to lookups', async () => {
   await L.lookupAddress('5555 N Example Rd', { areaLabel: 'Yavapai County, AZ 86341', near });
   assert.equal(sent, '5555 N Example Rd, AZ');
 });
+
+test('Google suggestions are limited to the area around the driver', async () => {
+  L.setGoogleMapsKey('AIzaTEST');
+  let body = null;
+  responders = { 'places:autocomplete': (u, init) => { body = JSON.parse(init.body); return { body: { suggestions: [] } }; } };
+  await L.suggestAddresses('7191 East Example Lane', { areaLabel: 'Yavapai County, AZ 86341', near });
+  assert.ok(body.locationRestriction?.rectangle, 'restricted to a box, not just biased');
+  const { low, high } = body.locationRestriction.rectangle;
+  assert.ok(low.latitude < near.lat && high.latitude > near.lat && high.latitude - low.latitude < 1.0);
+  L.setGoogleMapsKey('');
+});
