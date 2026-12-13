@@ -17,7 +17,7 @@
 // Never throws: any service error, timeout or block simply counts as "not found" for that service.
 // ---------------------------------------------------------------------------------------------
 
-import { parseDisplayAddress, streetGroupKey, stripUnitDesignators, areaForAddresses } from './address-utils.js';
+import { parseDisplayAddress, streetGroupKey, stripUnitDesignators } from './address-utils.js';
 
 /* =============================== Public interface ===============================
  *
@@ -30,7 +30,7 @@ import { parseDisplayAddress, streetGroupKey, stripUnitDesignators, areaForAddre
  *  newSuggestSession()                       start a new typing session (one Google billing session)
  *  testGoogleKey(ctx)                        → number of results (throws with Google's message on a bad key)
  *  getCurrentGPSPosition(timeoutMs)          → { lat, lon, accuracy }
- *  detectArea(lat, lon)                      → "City, ST ZIP"
+ *  detectArea(lat, lon)                      → "Town, ST"
  *  areaCenter(areaLabel)                     → { lat, lon } | null
  *
  *  ctx    = { areaLabel: 'Prescott Valley, AZ 86314', near: { lat, lon } | null }
@@ -99,9 +99,22 @@ export function addressIdentity(rawAddress) {
   };
 }
 
-/** The SUCCESS test: same house number on the same street. */
-function isSameHouse(want, house, streetText) {
-  return Boolean(want.house && want.core && houseDigits(house) === want.house && streetCore(streetText) === want.core);
+/**
+ * The SUCCESS test: same house number on the same street.
+ * Voice entry sometimes ends with the town ("8412 North Prairie View Prescott Valley"); if the
+ * address ends with the town the service gives for that house, that ending is ignored.
+ */
+function isSameHouse(rawAddress, house, streetText, town = '') {
+  const svcHouse = houseDigits(house);
+  const svcCore = streetCore(streetText);
+  const same = (w) => Boolean(w.house && w.core && svcHouse === w.house && svcCore === w.core);
+  if (same(addressIdentity(rawAddress))) return true;
+  const t = String(town || '').trim();
+  if (!t) return false;
+  const [street, ...rest] = String(rawAddress || '').split(',');
+  const escaped = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+  const trimmed = street.replace(new RegExp(`\\s+${escaped}\\s*$`, 'i'), '');
+  return trimmed !== street && same(addressIdentity([trimmed, ...rest].join(',')));
 }
 
 function nearEnough(near, lat, lon) {
@@ -113,16 +126,29 @@ function joinAddress(streetLine, unit, city, st, zip) {
   return [`${streetLine}${unit ? ` ${unit}` : ''}`, city, [st, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
 }
 
+/**
+ * The Route City box, cut down to what helps a lookup: the town and state only.
+ * Its ZIP is dropped (GPS once filled in "Yavapai County, AZ 86341" — a Sedona PO Box ZIP — for
+ * Prescott Valley, and nothing matched), and so is a county name. "Yavapai County, AZ 86341" → "AZ".
+ */
+export function areaHint(areaLabel = '') {
+  const parts = String(areaLabel || '')
+    .split(',')
+    .map((p) => p.replace(/\b\d{5}(?:-\d{4})?\b/g, '').trim())
+    .filter((p) => p && !/\bcounty\b/i.test(p));
+  return parts.join(', ');
+}
+
 function lookupText(rawAddress, areaLabel) {
   const street = stripUnitDesignators(String(rawAddress || '').trim());
-  const area = areaForAddresses(areaLabel);
+  const area = areaHint(areaLabel);
   const hasTown = String(rawAddress || '').includes(',');
   return hasTown || !area ? street : `${street}, ${area}`;
 }
 
 /* ------------------------------- providers ------------------------------- */
 
-async function viaPhoton(want, text, near) {
+async function viaPhoton(raw, want, text, near) {
   try {
     let url = `https://photon.komoot.io/api/?q=${encodeURIComponent(text)}&limit=5&lang=en`;
     if (near) url += `&lat=${near.lat.toFixed(5)}&lon=${near.lon.toFixed(5)}`;
@@ -133,7 +159,7 @@ async function viaPhoton(want, text, near) {
       const [lon, lat] = f.geometry?.coordinates || [];
       const p = f.properties || {};
       if (typeof lat !== 'number' || !nearEnough(near, lat, lon)) continue;
-      if (isSameHouse(want, p.housenumber, p.street)) {
+      if (isSameHouse(raw, p.housenumber, p.street, p.city || p.town || p.village || p.district)) {
         return {
           verified: true,
           lat,
@@ -165,7 +191,7 @@ function nominatimQueued(url) {
   return next;
 }
 
-async function viaNominatim(want, text, near) {
+async function viaNominatim(raw, want, text, near) {
   let url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=us&limit=3&q=${encodeURIComponent(text)}`;
   if (near) {
     const d = 0.4;
@@ -178,7 +204,7 @@ async function viaNominatim(want, text, near) {
     const lon = parseFloat(item.lon);
     const a = item.address || {};
     if (!Number.isFinite(lat) || !nearEnough(near, lat, lon)) continue;
-    if (isSameHouse(want, a.house_number, a.road)) {
+    if (isSameHouse(raw, a.house_number, a.road, a.city || a.town || a.village || a.hamlet)) {
       const st = (a['ISO3166-2-lvl4'] || '').split('-')[1] || a.state || '';
       return {
         verified: true,
@@ -267,15 +293,15 @@ function googleResult(place, unit) {
   };
 }
 
-async function viaGoogle(want, text, near) {
+async function viaGoogle(raw, want, text, near) {
   if (!hasGoogleKey()) return null;
   try {
     const session = newToken();
     const list = await googleAutocomplete(text, near, session);
-    const match = list.find((s) => isSameHouse(want, houseDigits(s.main), s.main.replace(/^\s*\S+\s*/, '')));
+    const match = list.find((s) => isSameHouse(raw, houseDigits(s.main), s.main.replace(/^\s*\S+\s*/, ''), s.secondary.split(',')[0]));
     if (!match) return null;
     const place = await googleDetails(match.placeId, session);
-    if (place && isSameHouse(want, place.number, place.route) && nearEnough(near, place.lat, place.lon)) {
+    if (place && isSameHouse(raw, place.number, place.route, place.city) && nearEnough(near, place.lat, place.lon)) {
       return googleResult(place, want.unit);
     }
   } catch {
@@ -300,9 +326,9 @@ export async function lookupAddress(rawAddress, { areaLabel = '', near = null } 
   const text = lookupText(rawAddress, areaLabel);
   const center = near || (await areaCenter(areaLabel));
   return (
-    (await viaPhoton(want, text, center)) ||
-    (await viaNominatim(want, text, center)) ||
-    (await viaGoogle(want, text, center)) || { verified: false, reason: 'not-found' }
+    (await viaPhoton(rawAddress, want, text, center)) ||
+    (await viaNominatim(rawAddress, want, text, center)) ||
+    (await viaGoogle(rawAddress, want, text, center)) || { verified: false, reason: 'not-found' }
   );
 }
 
@@ -395,23 +421,29 @@ export async function getCurrentGPSPosition(timeoutMs = 4500) {
   }
 }
 
-/** "City, ST ZIP" for a GPS position. */
+/**
+ * "Town, ST" for a GPS position. No ZIP and no county: the reverse lookup's ZIP can be wrong
+ * (it once gave a Sedona PO Box ZIP in Prescott Valley) and a county name doesn't help lookups.
+ * Outside town limits, the nearest town name is used.
+ */
 export async function detectArea(lat, lon) {
-  try {
+  const fromNominatim = async (zoom) => {
     const res = await fetchWithTimeout(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&zoom=16`,
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&zoom=${zoom}`,
       { headers: { Accept: 'application/json' } },
       3200
     );
-    if (res.ok) {
-      const addr = (await res.json())?.address || {};
-      const city = addr.city || addr.town || addr.village || addr.suburb || addr.county || '';
-      const rawState = addr.state || '';
-      const st = addr['ISO3166-2-lvl4']?.split('-')[1] || US_STATE_ABBREV_BY_NAME[rawState.toLowerCase()] || rawState;
-      const zip = (addr.postcode || '').split('-')[0];
-      const label = [city, [st, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
-      if (label) return label;
-    }
+    if (!res.ok) return null;
+    const addr = (await res.json())?.address || {};
+    const town = addr.city || addr.town || addr.village || addr.hamlet || '';
+    const rawState = addr.state || '';
+    const st = addr['ISO3166-2-lvl4']?.split('-')[1] || US_STATE_ABBREV_BY_NAME[rawState.toLowerCase()] || rawState;
+    return { town, st };
+  };
+  try {
+    let r = await fromNominatim(16);
+    if (r && !r.town) r = (await fromNominatim(10)) || r;
+    if (r && (r.town || r.st)) return [r.town, r.st].filter(Boolean).join(', ');
   } catch {
     // try the next service
   }
@@ -423,24 +455,25 @@ export async function detectArea(lat, lon) {
     );
     if (res2.ok) {
       const d = await res2.json();
-      const city = d.city || d.locality || '';
+      const town = [d.city, d.locality].find((c) => c && !/\bcounty\b/i.test(c)) || '';
       const st = (d.principalSubdivisionCode || '').replace(/^US-/, '') || d.principalSubdivision || '';
-      const label = [city, [st, d.postcode || ''].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+      const label = [town, st].filter(Boolean).join(', ');
       if (label) return label;
     }
   } catch {
     // fall through
   }
-  throw new Error('Could not detect city/ZIP from GPS.');
+  throw new Error('Could not detect the town from GPS.');
 }
 
 /** Center of the Route City area (cached), used to keep lookups near where we are. */
 export async function areaCenter(areaLabel) {
-  const key = String(areaLabel || '').trim().toLowerCase();
-  if (!key) return null;
+  const hint = areaHint(areaLabel);
+  if (!hint.includes(',')) return null; // no town in it (just a state): its center is no help
+  const key = hint.toLowerCase();
   if (areaCenterCache.has(key)) return areaCenterCache.get(key);
   const result = await nominatimQueued(
-    `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(areaLabel)}&countrycodes=us&limit=1`
+    `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(hint)}&countrycodes=us&limit=1`
   );
   const center = Array.isArray(result) && result[0] ? { lat: parseFloat(result[0].lat), lon: parseFloat(result[0].lon) } : null;
   if (center && Number.isFinite(center.lat)) {

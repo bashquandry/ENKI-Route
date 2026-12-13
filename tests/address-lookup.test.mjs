@@ -96,3 +96,32 @@ test('lookupAddresses returns one result per id, even when every service throws'
   assert.equal(m.size, 3);
   for (const r of m.values()) assert.equal(r.verified, false);
 });
+
+test('voice address ending with the town still verifies; a neighbor house does not', async () => {
+  const feature = (num) => ({ body: { features: [photonFeature(34.66, -112.32, { housenumber: num, street: 'North Example View', city: 'Prescott Valley' })] } });
+  responders = { photon: () => feature('1234'), nominatim: () => ({ body: [] }) };
+  assert.equal((await L.lookupAddress('1234 North example view Prescott Valley', ctx)).verified, true);
+  responders = { photon: () => feature('1236'), nominatim: () => ({ body: [] }) };
+  assert.equal((await L.lookupAddress('1234 North example view Prescott Valley', ctx)).verified, false);
+});
+
+test('voice spellings match the service: "MC worter" / "view crest" / "e" for East', async () => {
+  const pairs = [
+    ['1111 North MC worter place', '1111', 'North McWorter Place'],
+    ['2222 North view crest', '2222', 'North Viewcrest'],
+    ['3333 e Sample Butte', '3333', 'East Sample Butte']
+  ];
+  for (const [raw, num, street] of pairs) {
+    responders = { photon: () => ({ body: { features: [photonFeature(34.66, -112.32, { housenumber: num, street, city: 'Prescott Valley' })] } }), nominatim: () => ({ body: [] }) };
+    assert.equal((await L.lookupAddress(raw, ctx)).verified, true, raw);
+  }
+});
+
+test('Route City ZIP and county are never sent to lookups', async () => {
+  assert.equal(L.areaHint('Yavapai County, AZ 86341'), 'AZ');
+  assert.equal(L.areaHint('Prescott Valley, AZ 86314'), 'Prescott Valley, AZ');
+  let sent = '';
+  responders = { photon: (u) => { sent = new URL(u).searchParams.get('q'); return { body: { features: [] } }; }, nominatim: () => ({ body: [] }) };
+  await L.lookupAddress('5555 N Example Rd', { areaLabel: 'Yavapai County, AZ 86341', near });
+  assert.equal(sent, '5555 N Example Rd, AZ');
+});
