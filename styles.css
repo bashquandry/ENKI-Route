@@ -1816,9 +1816,9 @@ svg.icon {
 .addr-suggest-empty { padding: 10px 12px; font-size: 0.8rem; color: var(--text-muted); }
 
 .addr-check-chip {
-  border: 1px solid var(--zone-amber);
+  border: 1px solid #ef4444;
   background: transparent;
-  color: var(--zone-amber);
+  color: #ef4444;
   font-weight: 800;
   font-size: 0.72rem;
   padding: 4px 6px;
@@ -1826,8 +1826,8 @@ svg.icon {
   white-space: nowrap;
 }
 .hud-pill-warn {
-  border: 1px solid var(--zone-amber);
-  color: var(--zone-amber);
+  border: 1px solid #ef4444;
+  color: #ef4444;
   background: transparent;
   cursor: pointer;
   font: inherit;
@@ -1846,3 +1846,33 @@ svg.icon {
   cursor: pointer;
   white-space: nowrap;
 }
+
+/* Not verified stops: light red row */
+.stop-row.unverified {
+  background: rgba(239, 68, 68, 0.14);
+  box-shadow: inset 3px 0 0 #ef4444;
+}
+[data-theme="day"] .stop-row.unverified {
+  background: rgba(239, 68, 68, 0.10);
+}
+.addr-check-status.warn { color: #ef4444; }
+
+.place-on-map-btn {
+  margin-top: 8px;
+  width: 100%;
+}
+
+/* Place-on-map bar above the Preview map */
+.map-placing-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--enki-teal, #0ea5e9);
+  margin-bottom: 8px;
+}
+.map-placing-text { font-size: 0.9rem; }
+.map-placing-actions { display: flex; gap: 8px; }
+.map-placing-actions .btn { flex: 1; }
+.map-pin-icon.placing { font-size: 1rem; }

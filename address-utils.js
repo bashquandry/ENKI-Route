@@ -400,18 +400,30 @@ export function buildFullAddressQuery(stop, areaLabel = '') {
  *   or `google.navigation:q=...` when useDirectIntent is enabled.
  * - Waze: Uses `https://waze.com/ul?q=...&navigate=yes` (stripping Apt/Suite tokens so Waze locates the street cleanly).
  */
+/**
+ * NAVIGATION ADDRESS (agreed 2026-12-12): Google Maps and Waze get just the house number and
+ * street, e.g. "8117 N Sunset Ridge". They search near the driver and offer choices when unsure.
+ * No ZIP (a wrong ZIP made them fail), no unit, no coordinates (Waze then showed block ranges).
+ * Deliberately separate from the address-lookup text, so lookup changes can't touch navigation.
+ */
+export function navDestination(stop) {
+  const raw = String(stop?.rawAddress || '').trim();
+  if (!raw) return '';
+  let street = raw.split(',')[0];
+  street = street.replace(/\s+[A-Za-z]{2}\s+\d{5}(?:-\d{4})?\s*$/, '').replace(/\s+\d{5}(?:-\d{4})?\s*$/, '');
+  street = stripUnitDesignators(street).replace(/\s{2,}/g, ' ').trim();
+  return street || raw;
+}
+
 export function buildSingleStopMapsUrl(stop, areaLabel = '', options = false) {
-  const dest = buildFullAddressQuery(stop, areaLabel);
+  const dest = navDestination(stop);
   if (!dest) return 'https://www.google.com/maps';
 
   const navApp = typeof options === 'object' && options !== null ? (options.navApp || 'google') : 'google';
   const useDirectIntent = typeof options === 'boolean' ? options : Boolean(options?.useDirectIntent);
 
   if (navApp === 'waze') {
-    // Address only, exactly as through v1.20: Waze then shows the real street address as the
-    // destination. (v1.21 added coordinates, which made Waze show a block range instead.)
-    const cleanWazeDest = stripUnitDesignators(dest);
-    return `https://waze.com/ul?q=${encodeURIComponent(cleanWazeDest || dest)}&navigate=yes`;
+    return `https://waze.com/ul?q=${encodeURIComponent(dest)}&navigate=yes`;
   }
 
   if (useDirectIntent) {
@@ -427,7 +439,7 @@ export function buildSingleStopMapsUrl(stop, areaLabel = '', options = false) {
  */
 export function buildBatchMapsUrl(stopsBatch, areaLabel = '', gpsCoords = null) {
   const valid = (stopsBatch || [])
-    .map((s) => buildFullAddressQuery(s, areaLabel))
+    .map((s) => navDestination(s))
     .filter(Boolean)
     .slice(0, 10);
 

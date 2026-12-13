@@ -28,7 +28,8 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
   - Tones and vibration confirm each add and undo.
 - **Manual:** type an address, or use the keyboard's own mic to dictate.
 - **Confirm each address** (optional, in Settings): every new stop opens a popup to check the address, zones, package count and note before it's added.
-- **Address check (v1.24):** every new stop is checked. First the free US Census lookup; if it doesn't confirm that exact house number on that street, Google is asked (with your own key, see below). An exact match is pinned automatically and written the way Google has it (fixes "Yavapai" city names). Anything else is marked **⚠ Check** in the Stops list and on the Drive screen; tap it to pick the right address from Google's suggestions, or keep it as entered. Typing an address (Add / Confirm / Edit) shows Google suggestions as you type.
+- **Address check (v1.24):** every new stop is looked up: Photon and Nominatim (free) first, then Google with your own key (see below). A stop is **verified** only when the same house number on the same street comes back (a street-only or range estimate doesn't count). Verified stops get a pin and join Optimize. Others get a light red row and **⚠ Not verified**: tap it to pick Google's suggestion, fix the address, or **📍 Place on Map** (drag the pin to the house). Typing an address shows Google suggestions as you type.
+- **Navigation never depends on the lookup:** Maps / Waze / Batch get just the house number and street (no ZIP, unit or coordinates) and find the house themselves.
 - **Duplicate detection:** adding an address that's already on the route asks whether it's another package for that stop (+1) instead of a new stop.
 - **Route City / ZIP** box (or the GPS button to fill it from your location) so short addresses are found in the right town. Only the city and state are added to addresses (v1.24): the box's ZIP is where you were when it was set, and a wrong ZIP made Google Maps / Waze fail to find a street.
 - **Return here:** saves your current spot (e.g. the hub) as the place to navigate back to at the end of the route.
@@ -113,3 +114,13 @@ The app works without it (free Census check + OpenStreetMap), but some real addr
 5. In the app: Settings → Google Maps API Key → paste → **Test** → **Save Settings**.
 
 The key stays on the phone (not in the code, not in backups).
+
+## Code layout
+
+| File | Job | Rule |
+|---|---|---|
+| `address-lookup.js` | **Address lookup module**: address in → verified location or "not verified" out. All lookup services (Photon, Nominatim, Google) live here. | Never touches stops or the screen; never throws. |
+| `optimizer.js` | **Route optimization module**: stops + settings in → stops in driving order out. | Never looks anything up; stops without a location keep their place. |
+| `address-utils.js` | Address text helpers, including the navigation links (`navDestination`). | Navigation text is separate from lookup text. |
+| `app.js` | Screens. The "LOOKUP ↔ STOPS" section is the only place lookup results are written onto stops (`applyLookupResult`) and the only way the rest asks where a stop is (`locationOf`). | |
+| `tests/*.test.mjs` | Automatic checks (Node's built-in runner, no packages), run on every pull request by `.github/workflows/tests.yml`. | Run locally: `node --test tests/*.test.mjs` |
