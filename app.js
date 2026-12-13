@@ -6,7 +6,7 @@ import {
   buildSingleStopMapsUrl,
   buildBatchMapsUrl,
   buildCoordsNavUrl,
-  parseBulkPastedAddresses,
+  parseManifest,
   addressesLikelySame,
   findDuplicateStopGroups,
   CAR_ZONES,
@@ -52,14 +52,18 @@ const LOGS_KEY = 'routehud_logs_v1';
 const BACKUP_META_KEY = 'routehud_backup_meta_v1';
 const BACKUP_FILE_NAME = 'ENKI-Route-backup.json';
 
-const CARRIER_COLORS = {
-  'UPS': '#f59e0b',
-  'Amazon Flex': '#38bdf8',
-  'FedEx': '#a78bfa',
-  'USPS': '#60a5fa',
-  'DHL': '#fbbf24',
-  'Courier': '#94a3b8'
+// Carriers: saved value → name in Settings and the Log, short code on the header badge (max 4
+// letters, so the header never crowds), badge dot colour. 'None' hides the badge.
+const CARRIERS = {
+  'UPS': { name: 'UPS', code: 'UPS', color: '#f59e0b' },
+  'Amazon Flex': { name: 'Amazon Flex', code: 'AMZF', color: '#38bdf8' },
+  'Amazon': { name: 'Amazon', code: 'AMZ', color: '#fb923c' },
+  'FedEx': { name: 'FedEx', code: 'FED', color: '#a78bfa' },
+  'USPS': { name: 'USPS', code: 'USPS', color: '#60a5fa' },
+  'DHL': { name: 'DHL', code: 'DHL', color: '#fbbf24' },
+  'Courier': { name: 'Independent', code: 'IND', color: '#94a3b8' }
 };
+const carrierName = (value) => CARRIERS[value]?.name || value || '';
 
 // Demo stops come already verified (source 'demo'), so their pins never depend on a live lookup.
 const SAMPLE_STOPS = [
@@ -144,7 +148,7 @@ const state = {
   activeStopId: null,
   areaLabel: '',
   gpsCoords: null,
-  returnHub: null, // { lat, lon } when "Return here" is on
+  returnHub: null, // { lat, lon } when the 📌 return-here pin is on
   ...Object.fromEntries(SETTINGS.map((s) => [s.key, s.def])),
   currentView: 'drive'
 };
@@ -176,7 +180,7 @@ let viewingDeliveredId = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.29';
+const APP_VERSION = '1.30';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -367,24 +371,33 @@ function renderCarrierBadge() {
   }
 
   pill.hidden = false;
-  textEl.textContent = state.carrier;
-  dotEl.style.background = CARRIER_COLORS[state.carrier] || 'var(--enki-teal)';
+  const carrier = CARRIERS[state.carrier];
+  textEl.textContent = carrier?.code || String(state.carrier).slice(0, 4).toUpperCase();
+  pill.title = `${carrierName(state.carrier)} — change in Settings`;
+  dotEl.style.background = carrier?.color || 'var(--enki-teal)';
 }
 
 /* ==========================================
    SCREEN WAKE LOCK & PASSIVE GPS SYNC
    ========================================== */
+/** Ask the phone to keep the screen on. The header's screen icon shows the result. Returns true if on. */
 async function requestWakeLock() {
-  const pill = document.getElementById('wake-indicator');
-  if (!('wakeLock' in navigator)) return;
+  const icon = document.getElementById('wake-indicator');
+  const show = (on) => {
+    icon?.classList.toggle('active', on);
+    if (icon) {
+      icon.title = on ? 'Screen stays on' : 'Screen may turn off — tap to try again';
+      icon.setAttribute('aria-label', icon.title);
+    }
+    return on;
+  };
+  if (!('wakeLock' in navigator)) return show(false);
   try {
     wakeLockSentinel = await navigator.wakeLock.request('screen');
-    pill?.classList.add('active');
-    wakeLockSentinel.addEventListener('release', () => {
-      pill?.classList.remove('active');
-    });
+    wakeLockSentinel.addEventListener('release', () => show(false));
+    return show(true);
   } catch {
-    pill?.classList.remove('active');
+    return show(false);
   }
 }
 
@@ -697,11 +710,35 @@ let lastGoogleWarning = '';
 let checkRenderTimer = null;
 
 /** Redraw the lists at most twice a second while addresses are being checked. */
+/* A redraw replaces the buttons on screen. If that happens while a finger is down, the tap (or a
+   drag) is lost. Redraws started in the background (address checks) wait until no finger is on
+   the screen, plus a moment so the tap's click lands first. */
+let fingerDown = false;
+let fingerUpAt = 0;
+document.addEventListener('pointerdown', () => { fingerDown = true; }, true);
+const fingerLifted = () => { fingerDown = false; fingerUpAt = Date.now(); };
+document.addEventListener('pointerup', fingerLifted, true);
+document.addEventListener('pointercancel', fingerLifted, true);
+const screenIsBeingTouched = () => fingerDown || Date.now() - fingerUpAt < 250;
+
+/** Redraw for a background change, once nobody is touching the screen. */
+function renderAllWhenIdle() {
+  if (screenIsBeingTouched()) {
+    setTimeout(renderAllWhenIdle, 150);
+    return;
+  }
+  renderAll();
+}
+
 function scheduleCheckRender() {
   if (checkRenderTimer) return;
   checkRenderTimer = setTimeout(() => {
     checkRenderTimer = null;
     if (document.getElementById('edit-modal')?.classList.contains('open')) return; // don't disturb an open popup
+    if (screenIsBeingTouched()) {
+      scheduleCheckRender(); // try again shortly
+      return;
+    }
     renderAll();
   }, 500);
 }
@@ -711,8 +748,7 @@ function scheduleBackgroundGeocode(targetStops, { recheck = false, recheckAll = 
   return verifyStops(targetStops, { recheck, recheckAll }).then((n) => {
     if (n > 0) {
       saveState();
-      renderAll();
-      if (state.currentView === 'map') initOrUpdateMap();
+      renderAllWhenIdle(); // renderAll also redraws the map when it's on screen
     }
     return n;
   });
@@ -741,7 +777,12 @@ function setRouteCity(label) {
  * Add one or more stops while checking for duplicate addresses in the active route.
  * If an address already exists, asks the user whether to increment packages or skip adding.
  */
-async function addStopsWithDuplicateCheck(newItems) {
+/**
+ * Add stops. An address already on the route asks "another package for this stop?", unless
+ * `duplicatesAsPackages` is set (Manifest import: each row is a package) — then it simply
+ * becomes one more package on that stop.
+ */
+async function addStopsWithDuplicateCheck(newItems, { duplicatesAsPackages = false } = {}) {
   if (!Array.isArray(newItems) || newItems.length === 0) return { added: 0, merged: 0 };
   const startedEmpty = state.stops.length === 0;
   let added = 0;
@@ -756,7 +797,7 @@ async function addStopsWithDuplicateCheck(newItems) {
     const existing = state.stops.find((s) => !s.done && addressesLikelySame(s.rawAddress, raw, s.unit, item.unit));
 
     if (existing) {
-      const isMultiple = await askDuplicateAddressDecision(existing, item);
+      const isMultiple = duplicatesAsPackages || (await askDuplicateAddressDecision(existing, item));
       if (isMultiple) {
         const before = {
           pkgZones: getPkgZones(existing),
@@ -1044,7 +1085,6 @@ function renderDriveHUD() {
   const disp = stopDisplay(shown, state.areaLabel);
   const overallStopNumber = viewing ? doneCount : doneCount + pendingIndex + 1;
   const pct = Math.round((doneCount / totalStops) * 100);
-  const pendingBatchCount = Math.min(10, pendingTotal - pendingIndex);
 
   // Up Next Card (always includes compact package count badge + car location)
   let nextCardHtml = `
@@ -1164,10 +1204,9 @@ function renderDriveHUD() {
 
       <div class="hud-secondary-btns">
         ${viewing
-          ? '<button id="hud-back-route-btn" class="sec-btn" type="button">← Back to Route</button>'
-          : '<button id="hud-prev-btn" class="sec-btn" type="button">← Previous</button>'}
-        <button id="hud-batch-btn" class="sec-btn batch-sec" type="button">${isWaze ? `Batch ${pendingBatchCount} ↗` : `Batch Next ${pendingBatchCount} ↗`}</button>
-        <button id="hud-all-stops-btn" class="sec-btn" type="button">Stops (${pendingTotal})</button>
+          ? '<button id="hud-back-route-btn" class="sec-btn span-2" type="button">← Back to Route</button>'
+          : `<button id="hud-prev-btn" class="sec-btn" type="button"${pendingIndex <= 0 ? ' disabled' : ''}>← Previous</button>
+        <button id="hud-skip-btn" class="sec-btn" type="button"${pendingIndex >= pendingTotal - 1 ? ' disabled' : ''}>Skip →</button>`}
       </div>
     </div>
   `;
@@ -1205,20 +1244,14 @@ function renderDriveHUD() {
 
   container.querySelector('#hud-check-addr-btn')?.addEventListener('click', () => openEditModal(shown.id));
 
-  container.querySelector('#hud-batch-btn')?.addEventListener('click', () => {
-    const { pendingIndex: pIdx } = getActiveStopAndNext();
-    const slice = getPendingStops().slice(Math.max(0, pIdx), Math.max(0, pIdx) + 10);
-    openBatchInMaps(slice);
-  });
-
   container.querySelector('#hud-done-next-btn')?.addEventListener('click', () => markCurrentDelivered());
   container.querySelector('#hud-prev-btn')?.addEventListener('click', () => stepActiveStop(-1));
+  container.querySelector('#hud-skip-btn')?.addEventListener('click', () => stepActiveStop(1));
   container.querySelector('#hud-undeliver-btn')?.addEventListener('click', () => undeliverAndDriveTo(shown));
   container.querySelector('#hud-back-route-btn')?.addEventListener('click', () => {
     viewingDeliveredId = null;
     renderDriveHUD();
   });
-  container.querySelector('#hud-all-stops-btn')?.addEventListener('click', () => switchView('stops'));
 }
 
 /* ==========================================
@@ -1292,11 +1325,15 @@ function markCurrentDelivered() {
   showToast(`Delivered ${parseDisplayAddress(current.rawAddress).houseNumber} (+${splitLabel})`);
 }
 
+/**
+ * Drive's ← Previous / Skip →: move to the previous / next stop still to deliver, in route order.
+ * Only changes which stop is shown (nothing is delivered or reordered). Stops at the ends (no wrap).
+ */
 function stepActiveStop(delta) {
   const pending = getPendingStops();
-  if (pending.length <= 1) return;
   const idx = Math.max(0, pending.findIndex((s) => s.id === state.activeStopId));
-  const nextIdx = (idx + delta + pending.length) % pending.length;
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= pending.length) return;
   state.activeStopId = pending[nextIdx].id;
   saveState();
   renderAll();
@@ -1334,8 +1371,12 @@ function renderStopsView() {
     ].join('');
   }
 
-  const hubToggle = document.getElementById('return-hub-toggle');
-  if (hubToggle && !hubToggle.disabled) hubToggle.checked = Boolean(state.returnHub);
+  const hubPin = document.getElementById('return-hub-btn');
+  if (hubPin) {
+    hubPin.classList.toggle('active', Boolean(state.returnHub));
+    hubPin.setAttribute('aria-pressed', state.returnHub ? 'true' : 'false');
+    hubPin.title = state.returnHub ? 'Return location pinned — tap to clear' : 'Pin this spot as the return location';
+  }
 
   const listEl = document.getElementById('stops-list');
   if (!listEl) return;
@@ -1358,7 +1399,7 @@ function renderStopsView() {
       return `
         <div class="stop-row ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''} ${isUnverified(stop) ? 'unverified' : ''}" data-stop-id="${escapeHtml(stop.id)}" data-pending="${!stop.done}">
           ${!stop.done ? `
-            <div class="drag-zone" data-drag-zone="${escapeHtml(stop.id)}" title="Drag to reorder">
+            <div class="drag-zone" data-drag-zone="${escapeHtml(stop.id)}">
               <span class="drag-handle">${GRIP_SVG}</span>
               <div class="stop-num-badge">${idx + 1}</div>
             </div>
@@ -1866,7 +1907,7 @@ function renderShiftLogs() {
           <div class="log-card-header">
             <div class="log-date">${escapeHtml(dateStr)}</div>
             <div class="log-meta">
-              ${windowStr ? `${escapeHtml(windowStr)} · ` : ''}${log.carrier && log.carrier !== 'None' ? `${escapeHtml(log.carrier)}` : 'Route'}${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
+              ${windowStr ? `${escapeHtml(windowStr)} · ` : ''}${log.carrier && log.carrier !== 'None' ? `${escapeHtml(carrierName(log.carrier))}` : 'Route'}${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
             </div>
           </div>
 
@@ -2541,6 +2582,11 @@ function initApp() {
     });
   });
 
+  document.getElementById('wake-indicator')?.addEventListener('click', async () => {
+    const on = await requestWakeLock();
+    showToast(on ? 'Screen stays on' : "The phone didn't allow keeping the screen on (Battery Saver?)");
+  });
+
   document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
     state.theme = state.theme === 'day' ? 'night' : 'day';
     applyTheme();
@@ -2573,27 +2619,28 @@ function initApp() {
     }
   });
 
-  // "Return here" toggle: on = save current GPS position as the return hub
-  const hubToggle = document.getElementById('return-hub-toggle');
-  hubToggle?.addEventListener('change', async () => {
-    if (!hubToggle.checked) {
+  // 📌 Return-here pin: tap to pin this spot as the return location, tap again to clear it
+  const hubPin = document.getElementById('return-hub-btn');
+  hubPin?.addEventListener('click', async () => {
+    if (state.returnHub) {
       state.returnHub = null;
       saveState();
       renderAll();
-      showToast('Return hub cleared');
+      showToast('Return location cleared');
       return;
     }
-    hubToggle.disabled = true;
+    hubPin.disabled = true;
+    hubPin.classList.add('locating');
     try {
       const { pos } = await readGps({ timeoutMs: 8000 });
       state.returnHub = { lat: pos.lat, lon: pos.lon };
       saveState();
-      showToast('Return hub saved at your current location');
+      showToast('Return location pinned');
     } catch {
-      state.returnHub = null;
-      showToast('Could not read GPS — return hub not saved');
+      showToast('Could not read GPS — return location not pinned');
     } finally {
-      hubToggle.disabled = false;
+      hubPin.disabled = false;
+      hubPin.classList.remove('locating');
       renderAll();
     }
   });
@@ -2762,25 +2809,43 @@ function initApp() {
   });
 
   // Bulk Paste / Single Add
+  // Manifest: paste, or upload a .txt / .csv — addresses only, each row one package
+  const manifestBox = document.getElementById('bulk-paste-input');
+  const manifestStatus = document.getElementById('manifest-status');
+  const importManifest = async (text) => {
+    const { items, skipped } = parseManifest(text);
+    if (manifestStatus) {
+      manifestStatus.hidden = skipped.length === 0;
+      manifestStatus.textContent = skipped.length
+        ? `Skipped (no house number): ${skipped.slice(0, 5).join(' · ')}${skipped.length > 5 ? ` · +${skipped.length - 5} more` : ''}`
+        : '';
+    }
+    if (items.length === 0) {
+      showToast(skipped.length ? 'No addresses with a house number found' : 'Paste or upload at least one address');
+      return false;
+    }
+    const { added, merged } = await addStopsWithDuplicateCheck(items, { duplicatesAsPackages: true });
+    playFeedbackTone('add');
+    showToast(
+      `${added} stop${added === 1 ? '' : 's'} added` +
+      (merged ? ` · ${merged} extra package${merged === 1 ? '' : 's'}` : '') +
+      (skipped.length ? ` · ${skipped.length} skipped` : '')
+    );
+    return true;
+  };
   document.getElementById('bulk-add-btn')?.addEventListener('click', async () => {
-    const box = document.getElementById('bulk-paste-input');
-    const parsed = parseBulkPastedAddresses(box?.value || '');
-    if (parsed.length === 0) {
-      showToast('Enter at least one street address');
-      return;
-    }
-    box.value = '';
-
-    // If Confirm-Each-Address is ON and user typed a single address, show the confirm/zone popup!
-    if (state.confirmWhenAdding && parsed.length === 1) {
-      openVerifyAddModal(parsed[0], false);
-      return;
-    }
-
-    const { added, merged } = await addStopsWithDuplicateCheck(parsed);
-    if (added > 0 || merged > 0) {
-      playFeedbackTone('add');
-      showToast(`Added ${added} stop(s)${merged > 0 ? `, +${merged} multi-pkg` : ''}`);
+    if (await importManifest(manifestBox?.value || '')) manifestBox.value = '';
+  });
+  const manifestFile = document.getElementById('manifest-file-input');
+  document.getElementById('manifest-upload-btn')?.addEventListener('click', () => manifestFile?.click());
+  manifestFile?.addEventListener('change', async () => {
+    const file = manifestFile.files?.[0];
+    manifestFile.value = '';
+    if (!file) return;
+    try {
+      await importManifest(await file.text());
+    } catch {
+      showToast('Could not read that file');
     }
   });
 

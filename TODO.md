@@ -82,12 +82,8 @@ scanner.js, just hidden.
   Confirm Stop popup one label at a time.
 - Re-enable: remove `disabled` from the Scan tab in index.html.
 
-## Manifest (turned off in v1.19)
+## Manifest — DONE in v1.30
 
-**Status:** The Manifest tab (formerly "Paste") is disabled. The paste box and parser still work.
-
-**Open question:** how a driver gets manifest text onto the phone. Today it would mean
-photographing the manifest in an AI app, converting it to text, copying, and pasting —
-too many steps. Decide on a real source (e.g. carrier export, shared file, or scan) first.
-- Re-enable: remove `disabled` from the Manifest tab in index.html. The pane already says
-  "Paste the manifest below, one address per line."
+Turned back on as an addresses-only import: paste, or upload a `.txt` / `.csv` (header row;
+only `address` required). Each row is one package. See README "Manifest". Next step, not
+scheduled: a carrier pushes the manifest from a back end (needs a server side).

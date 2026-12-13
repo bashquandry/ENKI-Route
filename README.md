@@ -3,7 +3,7 @@
 A free, offline-capable Progressive Web App (PWA) for delivery drivers, built for an Android phone on a dash mount. Load your stops by voice while you load the car, put them in a good order, then drive the route from a big, high-contrast heads-up display.
 
 **Live app:** https://stupendous-kleicha-0e6276.netlify.app/
-**Current version:** v1.29
+**Current version:** v1.30
 
 ---
 
@@ -14,8 +14,9 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Package count and car zones** on every stop: `FRONT`, `BACK L`, `BACK R`, `BACK`, `TRUNK`. A stop with several packages can have each one in a different zone (e.g. 1 FRONT + 2 TRUNK). Tap a zone chip on the HUD to place packages quickly.
 - **Up Next card** showing the following stop, with a **Same Street** highlight when it's on the same street as the current one.
 - **Progress strip:** compact icons for stop number (📍 3/21), stops left (⚑), packages left (📦) and a live shift timer (🕒).
-- **Delivered →** marks the stop done (with vibration) and moves to the next one. Delivered it by mistake, or need to go back? Tap the stop in the Stops list (or **Show in Drive** on its map pin): it opens in the Drive view with **↩ Undeliver** where **Delivered →** normally is. One tap puts it back as your current stop, ready for **Open Maps**. **← Previous** steps back.
-- **Screen Wake Lock** keeps the screen on while driving ("Awake" indicator in the header).
+- **Delivered →** marks the stop done (with vibration) and moves to the next one. Delivered it by mistake, or need to go back? Tap the stop in the Stops list (or **Show in Drive** on its map pin): it opens in the Drive view with **↩ Undeliver** where **Delivered →** normally is. One tap puts it back as your current stop, ready for **Open Maps**.
+- **← Previous · Skip →** move to the previous / next stop still to deliver, in route order, without delivering or changing anything (they stop at the first and last stop). Handy for going down the list setting car zones. The progress strip at the top (stop number, stops and packages left, shift time) stays in view while you scroll.
+- **Screen Wake Lock** keeps the screen on while driving. The screen icon in the header is teal when the screen is kept on, grey when the phone refused (e.g. Battery Saver); tap it to ask again.
 - **Day / Night theme** toggle.
 - When every stop is done: **Save & Start New Shift**, and **Return to Hub ↗** if you saved a return hub.
 
@@ -33,8 +34,9 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Navigation never depends on the lookup:** Maps / Waze / Batch get just the house number and street (no ZIP, unit or coordinates) and find the house themselves.
 - **Duplicate detection:** adding an address (with the same unit) that's already on the route asks whether it's another package for that stop (+1) instead of a new stop. "Apt B" and "Apartment B" count as the same unit; "Apt B" and "Apt C" don't.
 - **Route City / ZIP** box (or the GPS button to fill it from your location) so short addresses are found in the right town. Only the city and state are added to addresses (v1.24): the box's ZIP is where you were when it was set, and a wrong ZIP made Google Maps / Waze fail to find a street. Changing the Route City (typed or GPS) to a different town re-checks every stop that isn't delivered, except stops you placed on the map or picked from Google's suggestions; changing only the ZIP does nothing.
-- **Return here:** saves your current spot (e.g. the hub) as the place to navigate back to at the end of the route.
-- *Scan* (photo/label OCR) and *Manifest* (paste a list) are turned off for now while they're reworked — see [TODO.md](TODO.md).
+- **📌 Return-here pin** (next to the GPS button): tap to pin your current spot (e.g. the hub) as the place to navigate back to at the end of the route; tap again to clear it.
+- **Manifest:** paste addresses (one per line) or upload a `.txt` / `.csv` file. Addresses only: car zones and notes are added afterwards. A CSV needs a header row; only `address` is required (`unit`, `city`, `state`, `zip` optional; city/state/zip aren't used). Each row is one package, so an address listed twice becomes one stop with 2 packages. Lines without a house number are skipped and listed. Every stop then goes through the same address check as one added by voice.
+- *Scan* (photo/label OCR) is turned off for now while it's reworked — see [TODO.md](TODO.md).
 
 ### Route order
 - Keep your own order, or **drag ⋮⋮** in the Stops list to reorder.
@@ -45,7 +47,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 ### Navigation
 - **Open Maps / Open Waze:** one tap for turn-by-turn to the current stop (works with Android Picture-in-Picture mini-map). Choose Google Maps or Waze in Settings.
 - **Auto-start Google navigation** (Android, optional): skips the preview and starts driving directions right away.
-- **Batch Next 10 ↗ / Batch First 10 ↗:** opens up to 10 stops as one chained Google Maps route.
+- **Batch First 10 ↗** (Stops screen): opens up to 10 stops as one chained Google Maps route.
 
 ### Stops, map and shift log
 - **Stops** tab: full list headed by stops and packages left / total (e.g. ⚑ 6/7 · 📦 9/10, same icons as the Drive strip), edit (address, unit, zones, package count, note), delete, and drag to reorder. Delivered stops show ✓; tapping one opens it in the Drive view, where **↩ Undeliver** puts it back on the route (a tap on its own never changes it).
@@ -54,7 +56,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Log** tab: one card per shift with date, time window, carrier, area, total time, average time between deliveries, delivered/incomplete counts and packages. **Details** shows each stop with its delivery time and split. The Log is built only when you open its tab.
 
 ### Settings
-- Navigation app (Google Maps / Waze), driving service shown in the header (UPS, Amazon Flex, FedEx, USPS, DHL, Independent/Courier, or none), confirm-each-address, route optimization options, auto-start navigation.
+- Navigation app (Google Maps / Waze), driving service shown in the header as a short code (UPS, Amazon Flex = AMZF, Amazon = AMZ, FedEx = FED, USPS, DHL, Independent = IND, or None), confirm-each-address, route optimization options, auto-start navigation.
 - **API keys** (Google Maps, Gemini) are on their own **Advanced** screen (link at the bottom of Settings). Settings shows one status line per key that is set (✓ working / ✗ not working / couldn't check), checked when the app opens and when a key is saved. Keys stay on the phone only.
 - **Load Demo Stops** for trying the app (or testing a deploy preview).
 - **QR code** to open the app on your phone from a PC.
@@ -119,6 +121,6 @@ The key stays on the phone (not in the code, not in backups).
 | `sw.js` | Service worker: caches `APP_SHELL` for offline use; lookup, routing and map-tile services are never cached. | Holds `CACHE_NAME`; new app files go in `APP_SHELL`. |
 | `styles.css` | All styling; night theme in `:root`, day theme in `[data-theme="day"]`. | |
 | `manifest.webmanifest`, `*.png` | PWA install name and icons. | |
-| `tests/*.test.mjs` | Automatic checks (Node's built-in runner, no packages): navigation links, address text (units), optimizer, address lookup. Run on every pull request by `.github/workflows/tests.yml`, which also syntax-checks every `*.js`. | Run locally: `node --test tests/*.test.mjs` |
+| `tests/*.test.mjs` | Automatic checks (Node's built-in runner, no packages): navigation links, address text (units), manifest import, optimizer, address lookup. Run on every pull request by `.github/workflows/tests.yml`, which also syntax-checks every `*.js`. | Run locally: `node --test tests/*.test.mjs` |
 | `AGENTS.md` (`CLAUDE.md` points to it) | Rules for anyone (person or AI) changing the code. | Read before changing code. |
-| `TODO.md` | Planned work: cloud backup, Scan, Manifest. | |
+| `TODO.md` | Planned work: cloud backup, Scan. | |
