@@ -361,11 +361,11 @@ function renderCarrierBadge() {
   if (!pill || !textEl || !dotEl) return;
 
   if (!state.carrier || state.carrier === 'None') {
-    pill.style.display = 'none';
+    pill.hidden = true;
     return;
   }
 
-  pill.style.display = 'inline-flex';
+  pill.hidden = false;
   textEl.textContent = state.carrier;
   dotEl.style.background = CARRIER_COLORS[state.carrier] || 'var(--enki-teal)';
 }
@@ -426,7 +426,6 @@ function openConfirmDialog({ title, message, confirmLabel = 'Confirm', cancelLab
     descEl.textContent = message;
     okBtn.textContent = confirmLabel;
     cancelBtn.textContent = cancelLabel;
-    descEl.style.whiteSpace = 'pre-line';
     okBtn.className = danger ? 'btn btn-danger-outline' : 'btn btn-primary';
     modal.classList.add('open');
 
@@ -1049,7 +1048,7 @@ function renderDriveHUD() {
       <div class="hud-next-header">
         <span class="hud-next-eyebrow">Up Next</span>
       </div>
-      <div class="hud-next-address" style="color:var(--text-muted); font-size:1.08rem; font-weight:600;">Final stop on route</div>
+      <div class="hud-next-address hud-next-empty">Final stop on route</div>
     </div>
   `;
 
@@ -1060,7 +1059,7 @@ function renderDriveHUD() {
         <div class="hud-next-header">
           <span class="hud-next-eyebrow">${cur ? 'Route continues at' : 'Up Next'}</span>
         </div>
-        <div class="hud-next-address"${cur ? '' : ' style="color:var(--text-muted); font-size:1.08rem; font-weight:600;"'}>
+        <div class="hud-next-address${cur ? '' : ' hud-next-empty'}">
           ${cur ? `${escapeHtml(cur.houseNumber)} ${escapeHtml(cur.streetName)}${cur.unit ? ` · ${escapeHtml(cur.unit)}` : ''}` : 'Every other stop is delivered'}
         </div>
       </div>
@@ -1344,7 +1343,7 @@ function renderStopsView() {
   if (!listEl) return;
 
   if (state.stops.length === 0) {
-    listEl.innerHTML = `<p class="helper-hint" style="text-align:center; padding:12px 0;">No stops in your route yet.</p>`;
+    listEl.innerHTML = `<p class="helper-hint list-empty">No stops in your route yet.</p>`;
     return;
   }
 
@@ -1372,7 +1371,7 @@ function renderStopsView() {
             <div class="stop-row-addr">${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}</div>
             <div class="stop-row-sub">
               ${renderPkgBadge(stop.packages || 1, true)}
-              ${zoneSummary(stop) ? `<span style="color:var(--zone-amber); font-weight:700;">${escapeHtml(zoneSummary(stop))}</span>` : ''}
+              ${zoneSummary(stop) ? `<span class="zone-text">${escapeHtml(zoneSummary(stop))}</span>` : ''}
               ${disp.unit ? `<span>${escapeHtml(disp.unit)}</span>` : ''}
               ${stop.note ? `<span>· ${escapeHtml(stop.note)}</span>` : ''}
               ${stop.done && typeof stop.splitMs === 'number' ? `<span class="log-split-pill">+${escapeHtml(formatDuration(stop.splitMs))}</span>` : ''}
@@ -1742,7 +1741,7 @@ function initOrUpdateMap() {
     const popupDiv = document.createElement('div');
     if (group.length > 1) {
       const head = document.createElement('div');
-      head.style.cssText = 'font-size:0.78rem; font-weight:700; margin-bottom:6px;';
+      head.className = 'map-pop-meta';
       head.textContent = `${group.length} stops at this spot`;
       popupDiv.appendChild(head);
     }
@@ -1750,15 +1749,15 @@ function initOrUpdateMap() {
     group.forEach(({ stop, num }, i) => {
       const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
       const item = document.createElement('div');
-      if (i > 0) item.style.cssText = 'border-top:1px solid rgba(127,127,127,0.35); margin-top:8px; padding-top:8px;';
+      item.className = 'map-pop-item';
       item.innerHTML = `
-        <div style="font-weight:800; font-size:0.98rem; margin-bottom:4px;">${stop.done ? '✓' : `#${num}`}: ${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}${disp.unit ? ` · ${escapeHtml(disp.unit)}` : ''}</div>
-        <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">
+        <div class="map-pop-title">${stop.done ? '✓' : `#${num}`}: ${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}${disp.unit ? ` · ${escapeHtml(disp.unit)}` : ''}</div>
+        <div class="map-pop-meta">
           ${stop.packages || 1} pkg${(stop.packages || 1) > 1 ? 's' : ''}${zoneSummary(stop) ? ` · ${escapeHtml(zoneSummary(stop))}` : ''}
         </div>
-        <div style="display:flex; gap:6px; margin-top:6px;">
-          <button data-act="hud" style="padding:6px 10px; border-radius:0; border:none; background:#0ea5e9; color:#04131d; font-weight:800; cursor:pointer;">Show in Drive</button>
-          <button data-act="maps" style="padding:6px 10px; border-radius:0; border:none; background:#2563eb; color:#fff; font-weight:700; cursor:pointer;">${state.navApp === 'waze' ? 'Waze ↗' : 'Maps ↗'}</button>
+        <div class="map-pop-actions">
+          <button data-act="hud" class="map-pop-btn primary" type="button">Show in Drive</button>
+          <button data-act="maps" class="map-pop-btn maps" type="button">${state.navApp === 'waze' ? 'Waze ↗' : 'Maps ↗'}</button>
         </div>
       `;
       item.querySelector('[data-act="hud"]')?.addEventListener('click', () => {
@@ -1838,9 +1837,9 @@ function renderShiftLogs() {
 
   if (logs.length === 0) {
     listEl.innerHTML = `
-      <div class="card-panel" style="text-align:center; padding:26px 18px;">
-        <div style="font-weight:800; font-size:1.05rem;">No Saved Shifts Yet</div>
-        <p class="helper-hint" style="margin-top:4px;">
+      <div class="card-panel log-empty">
+        <div class="log-empty-title">No Saved Shifts Yet</div>
+        <p class="helper-hint">
           Tap <strong>New Shift</strong> in the Stops tab when finishing a route to save your itinerary here. (<strong>Reset Shift</strong> wipes without saving.)
         </p>
       </div>
@@ -1874,22 +1873,22 @@ function renderShiftLogs() {
                 ${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
               </div>
             </div>
-            <div style="display:flex; gap:6px;">
+            <div class="log-card-actions">
               <button class="text-action-btn" data-toggle-log="${escapeHtml(log.id)}" type="button">Details</button>
-              <button class="text-action-btn" style="color:var(--danger);" data-delete-log="${escapeHtml(log.id)}" type="button">Delete</button>
+              <button class="text-action-btn tone-danger" data-delete-log="${escapeHtml(log.id)}" type="button">Delete</button>
             </div>
           </div>
 
           <div class="log-stats-row">
-            ${totalTimeLabel ? `<span class="log-stat-pill" style="color:var(--enki-teal);">Total: ${escapeHtml(totalTimeLabel)}</span>` : ''}
+            ${totalTimeLabel ? `<span class="log-stat-pill tone-teal">Total: ${escapeHtml(totalTimeLabel)}</span>` : ''}
             ${avgGapLabel ? `<span class="log-stat-pill">Avg gap: ${escapeHtml(avgGapLabel)}</span>` : ''}
-            <span class="log-stat-pill" style="color:var(--done-green);">${log.deliveredStops}/${log.totalStops} Delivered</span>
-            ${incomplete > 0 ? `<span class="log-stat-pill" style="color:var(--zone-amber);">${incomplete} Incomplete</span>` : ''}
-            <span class="log-stat-pill" style="color:var(--pkg-violet);">${log.totalPackages || log.totalStops} Pkgs</span>
+            <span class="log-stat-pill tone-green">${log.deliveredStops}/${log.totalStops} Delivered</span>
+            ${incomplete > 0 ? `<span class="log-stat-pill tone-amber">${incomplete} Incomplete</span>` : ''}
+            <span class="log-stat-pill tone-violet">${log.totalPackages || log.totalStops} Pkgs</span>
           </div>
 
           <div id="log-details-${escapeHtml(log.id)}" class="log-stops-details">
-            ${log.startedAt ? `<div style="font-size:0.75rem; color:var(--text-muted); padding:2px 4px;">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
+            ${log.startedAt ? `<div class="log-shift-start">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
             ${(log.stops || [])
               .map((s, idx) => {
                 const d = parseDisplayAddress(s.rawAddress, log.areaLabel);
@@ -1897,19 +1896,19 @@ function renderShiftLogs() {
                 const splitStr = s.done && typeof s.splitMs === 'number' ? `+${formatDuration(s.splitMs)}` : '';
                 return `
                   <div class="log-stop-line">
-                    <div style="min-width:0; flex:1;">
-                      <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600;">
-                        <strong style="color:${s.done ? 'var(--done-green)' : 'var(--zone-amber)'}; margin-right:5px;">${s.done ? '✓' : '○'}</strong>
+                    <div class="log-stop-main">
+                      <div class="log-stop-title">
+                        <strong class="log-stop-mark ${s.done ? 'tone-green' : 'tone-amber'}">${s.done ? '✓' : '○'}</strong>
                         ${idx + 1}. ${escapeHtml(d.houseNumber)} ${escapeHtml(d.streetName)}${d.unit ? ' ' + escapeHtml(d.unit) : ''}
                       </div>
                       ${(delivClock || zoneSummary(s)) ? `
-                        <div style="display:flex; gap:6px; align-items:center; margin-top:2px; padding-left:16px;">
+                        <div class="log-stop-sub">
                           ${delivClock ? `<span class="log-clock-text">Delivered ${escapeHtml(delivClock)}</span>` : ''}
-                          ${zoneSummary(s) ? `<span style="font-size:0.72rem; color:var(--zone-amber); font-weight:700;">${escapeHtml(zoneSummary(s))}</span>` : ''}
+                          ${zoneSummary(s) ? `<span class="zone-text">${escapeHtml(zoneSummary(s))}</span>` : ''}
                         </div>
                       ` : ''}
                     </div>
-                    <span style="flex-shrink:0; display:inline-flex; align-items:center; gap:5px;">
+                    <span class="log-stop-side">
                       ${splitStr ? `<span class="log-split-pill" title="Time since previous stop (or shift start for 1st delivery)">${escapeHtml(splitStr)}</span>` : ''}
                       ${renderPkgBadge(s.packages || 1, true)}
                     </span>
@@ -2361,15 +2360,15 @@ function renderEditPackageZones() {
   if (!chipRow || !list) return;
 
   if (editingPkgZones.length <= 1) {
-    chipRow.style.display = '';
-    list.style.display = 'none';
+    chipRow.hidden = false;
+    list.hidden = true;
     list.innerHTML = '';
     syncEditZoneChips();
     return;
   }
 
-  chipRow.style.display = 'none';
-  list.style.display = 'flex';
+  chipRow.hidden = true;
+  list.hidden = false;
   const options = ['', ...CAR_ZONES];
   list.innerHTML = editingPkgZones
     .map((zone, i) => `
@@ -2497,8 +2496,8 @@ function openSettingsModal() {
     } else {
       const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&margin=8&data=${encodeURIComponent(url)}`;
       qrBody.innerHTML = `
-        <img src="${escapeHtml(qrSrc)}" alt="QR Code for ENKI Route" style="width:148px;height:148px;border-radius:0;background:#fff;padding:4px;margin:4px auto;display:block;" />
-        <div style="margin-top:4px;word-break:break-all;font-size:0.75rem;">${escapeHtml(url)}</div>
+        <img src="${escapeHtml(qrSrc)}" alt="QR Code for ENKI Route" class="qr-img" />
+        <div class="qr-url">${escapeHtml(url)}</div>
       `;
     }
   }
@@ -2674,9 +2673,9 @@ function initApp() {
     const reviewBox = document.getElementById('ocr-review-box');
     const reviewList = document.getElementById('ocr-review-list');
 
-    statusEl.style.display = 'block';
+    statusEl.hidden = false;
     statusEl.textContent = 'Preparing scan...';
-    reviewBox.style.display = 'none';
+    reviewBox.hidden = true;
 
     try {
       const { items, rawText } = await scanPhotosForAddresses(fileList, {
@@ -2715,7 +2714,7 @@ function initApp() {
         `
         )
         .join('');
-      reviewBox.style.display = 'flex';
+      reviewBox.hidden = false;
     } catch (err) {
       statusEl.textContent = err?.message || 'Photo scan failed.';
     }
@@ -2746,8 +2745,8 @@ function initApp() {
         });
       }
     });
-    document.getElementById('ocr-review-box').style.display = 'none';
-    document.getElementById('scan-status').style.display = 'none';
+    document.getElementById('ocr-review-box').hidden = true;
+    document.getElementById('scan-status').hidden = true;
     pendingOcrItems = [];
 
     const { added, merged } = await addStopsWithDuplicateCheck(selected);
@@ -2759,8 +2758,8 @@ function initApp() {
 
   document.getElementById('ocr-cancel-btn')?.addEventListener('click', () => {
     pendingOcrItems = [];
-    document.getElementById('ocr-review-box').style.display = 'none';
-    document.getElementById('scan-status').style.display = 'none';
+    document.getElementById('ocr-review-box').hidden = true;
+    document.getElementById('scan-status').hidden = true;
   });
 
   // Bulk Paste / Single Add

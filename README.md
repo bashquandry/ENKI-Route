@@ -31,7 +31,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Address check (v1.24):** every new stop is looked up: Photon and Nominatim (free) first, then Google with your own key (see below). A stop is **verified** only when the same house number on the same street comes back (a street-only or range estimate doesn't count). Verified stops get a pin and join Optimize. Others get a light red row and **⚠ Not verified**: tap it to pick Google's suggestion, fix the address, or **📍 Place on Map** (drag the pin to the house). Typing an address shows Google suggestions as you type. Each Google request has a 4-second limit: if Google doesn't answer in time the stop is marked not verified and you can fix or place it yourself. Address checks run one at a time (Optimize waits for a check that's already running), so no stop is looked up twice.
 - **Navigation never depends on the lookup:** Maps / Waze / Batch get just the house number and street (no ZIP, unit or coordinates) and find the house themselves.
 - **Duplicate detection:** adding an address that's already on the route asks whether it's another package for that stop (+1) instead of a new stop.
-- **Route City / ZIP** box (or the GPS button to fill it from your location) so short addresses are found in the right town. Only the city and state are added to addresses (v1.24): the box's ZIP is where you were when it was set, and a wrong ZIP made Google Maps / Waze fail to find a street.
+- **Route City / ZIP** box (or the GPS button to fill it from your location) so short addresses are found in the right town. Only the city and state are added to addresses (v1.24): the box's ZIP is where you were when it was set, and a wrong ZIP made Google Maps / Waze fail to find a street. Changing the Route City (typed or GPS) to a different town re-checks every stop that isn't delivered, except stops you placed on the map or picked from Google's suggestions; changing only the ZIP does nothing.
 - **Return here:** saves your current spot (e.g. the hub) as the place to navigate back to at the end of the route.
 - *Scan* (photo/label OCR) and *Manifest* (paste a list) are turned off for now while they're reworked — see [TODO.md](TODO.md).
 
@@ -39,7 +39,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - Keep your own order, or **drag ⋮⋮** in the Stops list to reorder.
 - **Optimize Route:** first checks any stops not checked yet (see *Address check* above), then orders the **verified** stops using real driving times from the public OSRM road network (nearest-neighbour + 2-opt improvement). Stops on the same street are driven in house-number order. **Not verified** stops are never moved: they keep their place in the list until you fix or place them. Works offline with straight-line (Haversine) estimates if OSRM can't be reached.
 - Before optimizing, it offers to **merge duplicate stops** (packages, zones and notes are combined).
-- Optimization settings: start with the closest stop, keep same-street stops together, **Tighten Route** (an extra improvement pass), start from GPS or the first stop, and open-ended or loop-back routes.
+- Optimization settings: start with the closest stop, keep same-street stops together, **Tighten Route** (an extra improvement pass), start from GPS or the first stop, open-ended or loop-back routes, and the **Address Search Range** (miles, default 40): an address found farther than this from you (or the Route City) counts as the wrong town. Changing the range re-checks ⚠ stops.
 
 ### Navigation
 - **Open Maps / Open Waze:** one tap for turn-by-turn to the current stop (works with Android Picture-in-Picture mini-map). Choose Google Maps or Waze in Settings.
@@ -54,10 +54,9 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 
 ### Settings
 - Navigation app (Google Maps / Waze), driving service shown in the header (UPS, Amazon Flex, FedEx, USPS, DHL, Independent/Courier, or none), confirm-each-address, route optimization options, auto-start navigation.
-- Optional **Gemini API key** for AI label reading (used by the Scan feature; stored on the phone only).
+- **API keys** (Google Maps, Gemini) are on their own **Advanced** screen (link at the bottom of Settings). Settings shows one status line per key that is set (✓ working / ✗ not working / couldn't check), checked when the app opens and when a key is saved. Keys stay on the phone only.
 - **Load Demo Stops** for trying the app (or testing a deploy preview).
 - **QR code** to open the app on your phone from a PC.
-- Optional **Google Maps API key** for the address check and suggestions (see below; stored on the phone only).
 - **Backup:** **Back Up** downloads your route, shift history and settings as one `.json` file (the Gemini and Google keys are never included); **Restore** loads it back. The last backup time is shown.
 
 ### Privacy & offline
@@ -101,7 +100,7 @@ The app works without it (free Photon + Nominatim lookups, both OpenStreetMap da
    - Application restrictions: **Websites** → `https://stupendous-kleicha-0e6276.netlify.app/*` and `https://*--stupendous-kleicha-0e6276.netlify.app/*` (deploy previews).
    - API restrictions: **Places API (New)** only.
 4. Optional: APIs & Services → Places API (New) → Quotas → cap requests per day.
-5. In the app: Settings → Google Maps API Key → paste → **Test** → **Save Settings**.
+5. In the app: Settings → **Advanced** → Google Maps API Key → paste → **Save Keys**. Settings then shows whether the key works.
 
 The key stays on the phone (not in the code, not in backups).
 
@@ -110,8 +109,9 @@ The key stays on the phone (not in the code, not in backups).
 | File | Job | Rule |
 |---|---|---|
 | `index.html` | App shell: the four views (Drive, Stops, Preview, Log), the popups and Settings. Loads Leaflet from unpkg and `app.js` as a module. | |
-| `app.js` | State, saving/loading (`loadState` / `saveState` / `saveLogs`), all four screens, popups, drag-to-reorder, map, backup/restore and event wiring. The "LOOKUP ↔ STOPS" section is the only place lookup results are written onto stops (`applyLookupResult`) and the only way the rest asks where a stop is (`locationOf`). | Holds `APP_VERSION`. |
-| `address-lookup.js` | **Address lookup module**: address in → verified location or "not verified" out. All lookup services (Photon, Nominatim, Google Places API (New)) live here, plus GPS position and Route City detection (`getCurrentGPSPosition`, `detectArea`). | Never touches stops or the screen; never throws from a lookup. |
+| `app.js` | State, the `SETTINGS` table (every setting's default, allowed values and form field), saving/loading (`loadState` / `saveState` / `saveLogs`), all four screens, popups, drag-to-reorder, map, backup/restore and event wiring. The "LOOKUP ↔ STOPS" section is the only place lookup results are written onto stops (`applyLookupResult`) and the only way the rest asks where a stop is (`locationOf`). | Holds `APP_VERSION`. |
+| `common.js` | Small helpers shared by the modules below: distance (`haversineKm`), `fetchWithTimeout`, the US state list. | Plain functions and data only. |
+| `address-lookup.js` | **Address lookup module**: address in → verified location or "not verified" out. All lookup services (Photon, Nominatim, Google Places API (New)) live here, plus GPS position, Route City detection (`getCurrentGPSPosition`, `detectArea`) and the lookup range (`setLookupRangeMiles`). | Never touches stops or the screen; never throws from a lookup. |
 | `optimizer.js` | **Route optimization module**: stops + settings + `locationOf` in → stops in driving order out. OSRM road times, Haversine fallback. | Never looks anything up; never changes stop objects; stops without a location keep their place. |
 | `address-utils.js` | Address text helpers: voice/typed line parsing (car zones, notes), HUD display parts, duplicate detection, per-package car zones (`pkgZones` helpers), navigation links (`navDestination`), and the manifest/OCR text parsers. | Navigation text is separate from lookup text. Change package counts only through its helpers. |
 | `scanner.js` | Hands-free voice loader (`VoiceStopLoader`) and feedback tones (in use), and the photo OCR / Gemini scanner (Scan tab, turned off). | |
