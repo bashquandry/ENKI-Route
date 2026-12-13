@@ -24,7 +24,8 @@ import { parseDisplayAddress, streetGroupKey, stripUnitDesignators } from './add
  *  setGoogleMapsKey(key)                     use (or stop using) Google
  *  hasGoogleKey()                            → boolean
  *  lookupAddress(rawAddress, ctx)            → Result
- *  lookupAddresses([{ id, rawAddress }], ctx, onProgress) → Map(id → Result)
+ *  lookupAddresses([{ id, rawAddress }], ctx, onProgress, onResult) → Map(id → Result)
+ *                                            onResult(id, Result) is called as each one finishes
  *  suggestAddresses(text, ctx)               → [Suggestion]   (Google only; [] without a key)
  *  resolveSuggestion(suggestion, { unit })   → Result
  *  newSuggestSession()                       start a new typing session (one Google billing session)
@@ -234,7 +235,16 @@ async function googleAutocomplete(text, near, sessionToken) {
   const body = { input: text, includedRegionCodes: ['us'], languageCode: 'en' };
   if (sessionToken) body.sessionToken = sessionToken;
   if (near) {
-    body.locationBias = { circle: { center: { latitude: near.lat, longitude: near.lon }, radius: 50000 } };
+    // Only addresses within ~50 km of the driver: a bias alone let "7191 East Rogue Lane" come
+    // back as "7191 East Street, Tuba City".
+    const dLat = 0.45;
+    const dLon = 0.45 / Math.max(0.2, Math.cos((near.lat * Math.PI) / 180));
+    body.locationRestriction = {
+      rectangle: {
+        low: { latitude: near.lat - dLat, longitude: near.lon - dLon },
+        high: { latitude: near.lat + dLat, longitude: near.lon + dLon }
+      }
+    };
     body.origin = { latitude: near.lat, longitude: near.lon };
   }
   const data = await placesFetch(`${PLACES_BASE}/places:autocomplete`, {
@@ -332,7 +342,7 @@ export async function lookupAddress(rawAddress, { areaLabel = '', near = null } 
   );
 }
 
-export async function lookupAddresses(items, ctx = {}, onProgress) {
+export async function lookupAddresses(items, ctx = {}, onProgress, onResult) {
   const results = new Map();
   const list = (items || []).filter((it) => it && it.id);
   const near = ctx.near || (await areaCenter(ctx.areaLabel));
@@ -348,6 +358,7 @@ export async function lookupAddresses(items, ctx = {}, onProgress) {
         result = { verified: false, reason: 'not-found' };
       }
       results.set(item.id, result);
+      try { onResult?.(item.id, result); } catch { /* ignore UI errors */ }
       done++;
       try { onProgress?.(done, list.length); } catch { /* ignore UI errors */ }
     }

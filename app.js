@@ -595,21 +595,50 @@ async function verifyStops(stops, { recheck = false, onProgress } = {}) {
   );
   if (targets.length === 0) return 0;
   const asked = new Map(targets.map((s) => [s.id, s.rawAddress]));
-  let results;
-  try {
-    results = await lookupAddresses(targets.map((s) => ({ id: s.id, rawAddress: s.rawAddress })), lookupContext(), onProgress);
-  } catch {
-    return 0; // the lookup module should never throw; if it does, nothing else is affected
-  }
-  for (const stop of targets) {
+  const byId = new Map(targets.map((s) => [s.id, s]));
+  // Apply each result as it arrives, so pins and ⚠ marks show up stop by stop
+  const applyOne = (id, result) => {
+    const stop = byId.get(id);
     // Skip stops the driver edited or deleted while we were looking them up
-    if (!state.stops.includes(stop) || stop.rawAddress !== asked.get(stop.id)) continue;
-    applyLookupResult(stop, results.get(stop.id));
+    if (!stop || !state.stops.includes(stop) || stop.rawAddress !== asked.get(id)) return;
+    applyLookupResult(stop, result);
+    scheduleCheckRender();
+  };
+  addressCheckProgress = { done: 0, total: targets.length };
+  scheduleCheckRender();
+  try {
+    await lookupAddresses(
+      targets.map((s) => ({ id: s.id, rawAddress: s.rawAddress })),
+      lookupContext(),
+      (d, t) => {
+        addressCheckProgress = { done: d, total: t };
+        onProgress?.(d, t);
+      },
+      applyOne
+    );
+  } catch {
+    // the lookup module should never throw; if it does, nothing else is affected
+  } finally {
+    addressCheckProgress = null;
+    saveState();
+    scheduleCheckRender();
   }
   return targets.length;
 }
 
 let verifyChain = Promise.resolve();
+let addressCheckProgress = null; // { done, total } while addresses are being checked
+let checkRenderTimer = null;
+
+/** Redraw the lists at most twice a second while addresses are being checked. */
+function scheduleCheckRender() {
+  if (checkRenderTimer) return;
+  checkRenderTimer = setTimeout(() => {
+    checkRenderTimer = null;
+    if (document.getElementById('edit-modal')?.classList.contains('open')) return; // don't disturb an open popup
+    renderAll();
+  }, 500);
+}
 
 /** Verify in the background (after adding/editing stops, on start-up, after adding a key). */
 function scheduleBackgroundGeocode(targetStops, { recheck = false } = {}) {
@@ -1003,7 +1032,7 @@ function renderDriveHUD() {
         ${renderPkgBadge(current.packages || 1, false)}
         ${zoneSummary(current) ? `<span class="hud-pill hud-pill-zone">${escapeHtml(zoneSummary(current))}</span>` : ''}
         ${disp.unit ? `<span class="hud-pill">${escapeHtml(disp.unit)}</span>` : ''}
-        ${isUnverified(current) ? `<button id="hud-check-addr-btn" class="hud-pill hud-pill-warn" type="button">⚠ Not verified</button>` : ''}
+        ${isUnverified(current) ? `<button id="hud-check-addr-btn" class="addr-check-chip" type="button" title="Address not verified — tap to fix" aria-label="Address not verified">⚠</button>` : ''}
       </div>
 
       ${current.note ? `<div class="hud-note-box">${escapeHtml(current.note)}</div>` : ''}
@@ -1147,7 +1176,8 @@ function renderStopsView() {
   const heading = document.getElementById('stops-list-heading');
   if (heading) {
     const toCheck = pending.filter(isUnverified).length;
-    heading.textContent = `Stops (${pending.length} Remaining · ${state.stops.length} Total)${toCheck ? ` · ⚠ ${toCheck} not verified` : ''}`;
+    const checking = addressCheckProgress ? ` · checking ${addressCheckProgress.done}/${addressCheckProgress.total}` : '';
+    heading.textContent = `Stops (${pending.length} Remaining · ${state.stops.length} Total)${toCheck ? ` · ⚠ ${toCheck}` : ''}${checking}`;
   }
 
   const pkgSummary = document.getElementById('stops-pkg-summary');
@@ -1205,7 +1235,7 @@ function renderStopsView() {
             </div>
           </div>
           <div class="stop-row-actions">
-            ${isUnverified(stop) ? `<button class="addr-check-chip" data-check-addr="${stop.id}" title="Address not verified — tap to fix" type="button">⚠ Not verified</button>` : ''}
+            ${isUnverified(stop) ? `<button class="addr-check-chip" data-check-addr="${stop.id}" title="Address not verified — tap to fix" aria-label="Address not verified" type="button">⚠</button>` : ''}
             ${stop.done ? `<button class="undeliver-btn" data-reopen="${stop.id}" title="Put this stop back on the route" type="button">Undeliver</button>` : ''}
             <button class="mini-btn" data-edit="${stop.id}" title="Edit Stop" type="button">•••</button>
           </div>
