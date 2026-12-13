@@ -150,7 +150,7 @@
         </div>
         <label class="clean-toggle return-hub-row">
           <input id="return-hub-toggle" type="checkbox" />
-          <span>Return here <small id="return-hub-status" class="return-hub-status">Save this spot as your return hub</small></span>
+          <span>Return here</span>
         </label>
       </div>
 
@@ -174,11 +174,7 @@
 
       <!-- 3. Drag-and-Drop Stop List -->
       <div class="card-panel">
-        <div class="panel-header-row">
-          <h2 id="stops-list-heading" class="section-label">Stops (0)</h2>
-          <span class="panel-hint">Drag ⋮⋮ to reorder</span>
-        </div>
-        <div id="stops-pkg-summary" class="stops-pkg-summary"></div>
+        <h2 id="stops-list-heading" class="stops-stats" aria-label="Stops and packages left"></h2>
         <div id="stops-list" class="stops-list"></div>
       </div>
     </section>
@@ -258,11 +254,16 @@
       </div>
 
       <div class="field-group">
-        <label class="field-label" for="edit-addr-input">Street Address & Unit</label>
-        <input id="edit-addr-input" class="text-input" type="text" placeholder="e.g. 8183 E Florentine Rd Apt B" autocomplete="off" />
+        <label class="field-label" for="edit-addr-input">Street Address</label>
+        <input id="edit-addr-input" class="text-input" type="text" placeholder="e.g. 8183 E Florentine Rd" autocomplete="off" />
         <div id="addr-check-status" class="addr-check-status" hidden></div>
         <div id="addr-suggest-list" class="addr-suggest-list" hidden></div>
         <button id="edit-place-on-map-btn" class="btn place-on-map-btn" type="button" hidden>📍 Place on Map</button>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="edit-unit-input">Unit</label>
+        <input id="edit-unit-input" class="text-input" type="text" placeholder="Apt, Ste, Space, Box… (optional)" autocomplete="off" />
       </div>
 
       <div class="field-group">
@@ -395,17 +396,17 @@
           </div>
 
           <div class="field-group">
-            <label class="field-label" for="lookup-range-input">Address Search Range (miles)</label>
-            <input id="lookup-range-input" class="text-input" type="number" inputmode="numeric" min="1" max="200" step="1" />
-            <p class="helper-hint field-hint">An address found farther than this from you (or from the Route City) counts as the wrong town.</p>
-          </div>
-
-          <div class="field-group">
             <label class="field-label" for="opt-end-select">Route Ending</label>
             <select id="opt-end-select" class="select-input">
               <option value="open">Finish at Last Stop (Open-ended)</option>
               <option value="loop">Loop Back Toward Start</option>
             </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="lookup-range-input">Address Search Range (miles)</label>
+            <input id="lookup-range-input" class="text-input" type="number" inputmode="numeric" min="1" max="200" step="1" />
+            <p class="helper-hint field-hint">An address found farther than this from you (or from the Route City) counts as the wrong town.</p>
           </div>
         </div>
 

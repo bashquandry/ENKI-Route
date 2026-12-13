@@ -888,6 +888,7 @@ svg.icon {
 .area-row .text-input {
   flex: 1;
   width: auto;
+  min-width: 0; /* let the box shrink so the GPS button stays inside the panel on narrow phones */
 }
 
 .text-input:focus, .select-input:focus, .bulk-textarea:focus {
@@ -1043,8 +1044,13 @@ svg.icon {
 
 .actions-two-col {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); /* two equal columns, whatever the button text */
   gap: 8px;
+}
+
+.actions-two-col > .btn {
+  min-width: 0;
+  padding: 0 10px;
 }
 
 /* Stops List with Touch Drag-and-Drop */
@@ -1259,9 +1265,7 @@ svg.icon {
 
 .log-card-header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
 }
 
 .log-date {
@@ -1694,23 +1698,21 @@ svg.icon {
   font-weight: 600;
 }
 
-.return-hub-status {
-  display: block;
-  font-size: 0.74rem;
-  font-weight: 500;
-  color: var(--text-muted);
+/* Stops list header: stops and packages left / total, with the Drive strip's icons */
+.stops-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+  font-weight: 800;
+  color: var(--text-secondary);
 }
-
-/* Package totals line under the Stops heading */
-.stops-pkg-summary {
+.stops-checking {
   font-size: 0.78rem;
   font-weight: 600;
-  color: var(--text-secondary);
-  margin: -2px 0 8px;
-}
-
-.stops-pkg-summary:empty {
-  display: none;
+  color: var(--text-muted);
 }
 
 .icon-square-btn.locating .icon {
@@ -1873,7 +1875,7 @@ svg.icon {
 .row { display: flex; gap: 8px; }
 .column { display: flex; flex-direction: column; gap: 8px; }
 
-/* Small grey note at the right of a panel header ("Drag ⋮⋮ to reorder", "3 shifts") */
+/* Small grey note at the right of a panel header ("3 shifts") */
 .panel-hint {
   font-size: 0.78rem;
   color: var(--text-muted);
@@ -1897,6 +1899,7 @@ svg.icon {
 .zone-text {
   color: var(--zone-amber);
   font-weight: 700;
+  white-space: nowrap;
 }
 
 /* Drive: the Up Next card when there is no next stop */
@@ -2027,7 +2030,10 @@ svg.icon {
 .log-empty .helper-hint { margin-top: 4px; }
 .log-card-actions {
   display: flex;
+  justify-content: space-between;
   gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
 }
 .log-shift-start {
   font-size: 0.75rem;
@@ -2047,7 +2053,9 @@ svg.icon {
 .log-stop-mark { margin-right: 5px; }
 .log-stop-sub {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap; /* the zone drops below the delivery time on narrow screens */
+  column-gap: 6px;
+  row-gap: 2px;
   align-items: center;
   margin-top: 2px;
   padding-left: 16px;

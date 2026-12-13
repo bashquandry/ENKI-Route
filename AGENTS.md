@@ -41,6 +41,11 @@ no build step, no npm dependencies. Hosted on Netlify, deployed from `main`.
   don't copy them.
 - Styling goes in styles.css. Inline `style=""` only for a value computed for one element (a width,
   a position, a carrier colour). Show/hide with the `hidden` attribute.
+- A stop's unit is its own field, `stop.unit` (v1.29; optional — older stops keep the unit inside
+  `rawAddress`, and `stopDisplay` handles both). It's shown and used for duplicates, never sent to
+  navigation or lookups. New units are split from text with `splitUnit`.
+- Unit words (Apt, Ste, Spc, Room, Box, …) live in one list, `UNIT_LABELS` in address-utils.js. Every
+  unit check is built from it; never write another unit list. `tests/address-utils.test.mjs` checks each word.
 - Navigation links (Maps / Waze / Batch) use `navDestination` (house number + street only) and
   must not depend on lookups. `tests/navigation.test.mjs` pins their exact format: change those
   expectations only after testing on a phone.

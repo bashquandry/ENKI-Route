@@ -16,15 +16,37 @@ const SUFFIX_ABBREV = {
   COURT: 'CT', PLACE: 'PL', BOULEVARD: 'BLVD', CIRCLE: 'CIR',
   TERRACE: 'TER', PARKWAY: 'PKWY', HIGHWAY: 'HWY', TRAIL: 'TRL', CROSSING: 'XING',
   NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W',
-  NORTHEAST: 'NE', NORTHWEST: 'NW', SOUTHEAST: 'SE', SOUTHWEST: 'SW',
-  APARTMENT: 'APT', SUITE: 'STE', BUILDING: 'BLDG', FLOOR: 'FL'
+  NORTHEAST: 'NE', NORTHWEST: 'NW', SOUTHEAST: 'SE', SOUTHWEST: 'SW'
 };
+// Unit labels shown short on the HUD (street words are never shortened this way: "Apartment Way")
+const UNIT_ABBREV = { APARTMENT: 'APT', SUITE: 'STE', BUILDING: 'BLDG', FLOOR: 'FL', ROOM: 'RM', SPACE: 'SPC' };
 
-// A unit designator must be a whole word ("Fl 2", "Ste B", "# 4"), so street names that merely
+/* ==========================================
+   UNITS (apartment, suite, space…) — THE ONE LIST
+   Every unit check in the app (HUD display, navigation text, lookup text, duplicate detection,
+   OCR) is built from UNIT_LABELS, so they can never disagree. Add a new unit word here only.
+   ========================================== */
+const UNIT_LABELS = ['apt', 'apartment', 'ste', 'suite', 'unit', 'bldg', 'building', 'floor', 'fl', 'rm', 'room', 'lot', 'spc', 'space', 'box'];
+// "PO Box" / "P.O. Box" is one unit label (packages to a post office box)
+const PO_BOX = String.raw`p\.?\s*o\.?\s*box\b\.?`;
+
+// A unit label must be a whole word ("Fl 2", "Ste B", "# 4"), so street names that merely
 // start with those letters ("Florentine", "Stewart", "Lotus") are never treated as units.
 // "FL" followed by a ZIP is the state of Florida, not a floor.
-const UNIT_WORD = String.raw`(?:(?:apt|apartment|ste|suite|unit|bldg|building|floor|rm|room|lot|spc|space)\b\.?|fl\b(?!\.?\s*\d{5}\b)\.?|#)`;
-const UNIT_TOKEN_RE = new RegExp(String.raw`(?:^|\s)${UNIT_WORD}\s*#?\s*[\w-]+`, 'gi');
+const UNIT_WORD = String.raw`(?:${PO_BOX}|(?:${UNIT_LABELS.filter((w) => w !== 'fl').join('|')})\b\.?|fl\b(?!\.?\s*\d{5}\b)\.?|#)`;
+// The unit's value has a digit ("4", "12B", "100-A") or is a single letter ("B"). So street names
+// that use those words ("Space Center Blvd", "Unit Rd", "Lot Ln") stay street names.
+const UNIT_VALUE = String.raw`#?\s*(?:[\w-]*\d[\w-]*|[A-Za-z](?![\w-]))`;
+const UNIT = String.raw`${UNIT_WORD}\s*${UNIT_VALUE}`;
+const UNIT_TOKEN_RE = new RegExp(String.raw`(?:^|\s)${UNIT}`, 'gi');
+const UNIT_ONLY_RE = new RegExp(String.raw`^${UNIT}$`, 'i'); // a whole part/line that is just a unit
+const UNIT_START_RE = new RegExp(String.raw`^${UNIT}(?:\s|$)`, 'i'); // a comma part that starts with a unit
+const UNIT_AT_END_RE = new RegExp(String.raw`^(.*?)\s+(${UNIT})$`, 'i'); // "123 Main St Apt 4"
+const UNIT_LABEL_RE = new RegExp(String.raw`(?:\bp\.?\s*o\.?\s*)?\b(?:${UNIT_LABELS.join('|')})\b`, 'g');
+// After a comma or a street ending, the unit's value can be any single word ("Apt Rear", "Unit PH")
+const UNIT_LOOSE = String.raw`${UNIT_WORD}\s*#?\s*[\w-]+`;
+const UNIT_AFTER_SUFFIX_RE = new RegExp(String.raw`^(.*\b(?:${[...STREET_SUFFIXES].join('|')}))\.?\s+(${UNIT_LOOSE})$`, 'i');
+const UNIT_PART_RE = new RegExp(String.raw`^(?:${UNIT_LOOSE}|${UNIT})$`, 'i');
 
 /** Remove apartment/suite/unit parts so street-level geocoders and Waze find the building. */
 export function stripUnitDesignators(address) {
@@ -83,7 +105,8 @@ export function parseVoiceOrRawLine(input) {
   text = text.replace(/\bmc\s+([a-z]{2,})/gi, (m, w) => `Mc${w.charAt(0).toUpperCase()}${w.slice(1).toLowerCase()}`);
   if (!text) return null;
 
-  return { rawAddress: text, zone, note, packages: 1 };
+  const { address, unit } = splitUnit(text);
+  return { rawAddress: address, unit, zone, note, packages: 1 };
 }
 
 /**
@@ -110,7 +133,7 @@ export function parseDisplayAddress(rawAddress, defaultArea = '') {
 
   const remainingCityParts = [];
   for (const p of cityParts) {
-    if (/^(?:apt|apartment|ste|suite|unit|bldg|building|fl|floor|rm|room|lot|spc|space|#)\b/i.test(p)) {
+    if (UNIT_START_RE.test(p)) {
       extractedUnit = extractedUnit ? `${extractedUnit} ${p}` : p;
     } else {
       remainingCityParts.push(p);
@@ -118,14 +141,22 @@ export function parseDisplayAddress(rawAddress, defaultArea = '') {
   }
 
   if (remainingCityParts.length === 0) {
-    const inlineCityZip = streetPart.match(/^(.*?\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|LN|LANE|CT|COURT|PL|PLACE|BLVD|WAY|CIR|TER|PKWY|HWY|TRL|LOOP)(?:\s+(?:APT|STE|UNIT|#)\s*[\w-]+)?)\s+([A-Za-z][A-Za-z\s]{1,22}\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?)$/i);
+    const inlineCityZip = streetPart.match(new RegExp(String.raw`^(.*?\b(?:ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|LN|LANE|CT|COURT|PL|PLACE|BLVD|WAY|CIR|TER|PKWY|HWY|TRL|LOOP)(?:\s+${UNIT})?)\s+([A-Za-z][A-Za-z\s]{1,22}\s+[A-Z]{2}\s+\d{5}(?:-\d{4})?)$`, 'i'));
     if (inlineCityZip) {
       streetPart = inlineCityZip[1].trim();
       remainingCityParts.push(inlineCityZip[2].trim());
+    } else {
+      // A bare ZIP (or "ST ZIP") at the end, e.g. voice "8306 N Viewcrest 86315": it isn't part of
+      // the street (navDestination drops it the same way).
+      const tailZip = streetPart.match(/^(.*?\S)\s+((?:[A-Za-z]{2}\s+)?\d{5}(?:-\d{4})?)$/);
+      if (tailZip && /\s/.test(tailZip[1]) && (!/^[A-Za-z]{2}\s/.test(tailZip[2]) || US_STATE_CODES.has(tailZip[2].slice(0, 2).toUpperCase()))) {
+        streetPart = tailZip[1].trim();
+        remainingCityParts.push(tailZip[2].trim());
+      }
     }
   }
 
-  const inlineUnitMatch = streetPart.match(/^(.*?)\s+((?:(?:apt|apartment|ste|suite|unit|lot|bldg|fl)\b\.?|#)\s*#?\s*[\w-]+)$/i);
+  const inlineUnitMatch = streetPart.match(UNIT_AT_END_RE);
   if (inlineUnitMatch) {
     streetPart = inlineUnitMatch[1].trim();
     const u = inlineUnitMatch[2].trim();
@@ -155,12 +186,7 @@ export function parseDisplayAddress(rawAddress, defaultArea = '') {
     .replace(/\s+/g, ' ')
     .trim();
 
-  const formattedUnit = extractedUnit
-    ? extractedUnit
-        .toUpperCase()
-        .replace(/\bAPARTMENT\b/g, 'APT')
-        .replace(/\bSUITE\b/g, 'STE')
-    : '';
+  const formattedUnit = formatUnit(extractedUnit);
 
   const cityLine = remainingCityParts.length > 0 ? remainingCityParts.join(', ') : (defaultArea || '');
   const digitsMatch = houseNumber.match(/\d+/);
@@ -174,6 +200,54 @@ export function parseDisplayAddress(rawAddress, defaultArea = '') {
     cityLine,
     normalizedStreet
   };
+}
+
+/** A unit as the HUD shows it: upper case, long labels shortened ("Apartment b" → "APT B"). */
+export function formatUnit(unit) {
+  return String(unit || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+    .replace(/\b(APARTMENT|SUITE|BUILDING|FLOOR|ROOM|SPACE)\b/g, (w) => UNIT_ABBREV[w]);
+}
+
+/**
+ * Split a spoken or typed address into street address + unit:
+ * "8183 E Florentine Rd Apt B" → { address: "8183 E Florentine Rd", unit: "Apt B" }.
+ * The end of the address is the unit when it starts with a unit word (UNIT_LABELS) and either
+ *  (a) comes right after a street ending (St, Rd, Dr…) — then any one-word value counts
+ *      ("Happy Dr Apt Rear", "Main St Unit PH"); or
+ *  (b) its value is a number or a single letter ("N Sunset Ridge Spc 12", "Sage Vista Apt B").
+ * A comma part that is a unit ("…, Ste B, Prescott Valley") is split out the same way.
+ * Anything else stays in the address (unit ''), and the driver fixes it in the confirm popup.
+ */
+export function splitUnit(text) {
+  const clean = String(text || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return { address: '', unit: '' };
+
+  const parts = clean.split(',').map((p) => p.trim()).filter(Boolean);
+  const unitPart = parts.findIndex((p, i) => i > 0 && UNIT_PART_RE.test(p));
+  if (unitPart > 0) {
+    return { address: parts.filter((_, i) => i !== unitPart).join(', '), unit: parts[unitPart] };
+  }
+
+  const [street, ...rest] = parts;
+  const tail = rest.length ? `, ${rest.join(', ')}` : '';
+  const afterSuffix = street.match(UNIT_AFTER_SUFFIX_RE);
+  if (afterSuffix) return { address: `${afterSuffix[1].trim()}${tail}`, unit: afterSuffix[2].trim() };
+  const atEnd = street.match(UNIT_AT_END_RE);
+  if (atEnd && /\s/.test(atEnd[1].trim())) return { address: `${atEnd[1].trim()}${tail}`, unit: atEnd[2].trim() };
+  return { address: clean, unit: '' };
+}
+
+/**
+ * HUD parts for a stop: like parseDisplayAddress, but a stop's own Unit field (v1.29) wins over a
+ * unit written inside its address (stops added before the Unit field).
+ */
+export function stopDisplay(stop, defaultArea = '') {
+  const d = parseDisplayAddress(stop?.rawAddress, defaultArea);
+  if (stop?.unit) d.unit = formatUnit(stop.unit);
+  return d;
 }
 
 /**
@@ -220,7 +294,7 @@ export function streetGroupKey(rawAddress) {
 function bareUnit(unit) {
   return String(unit || '')
     .toLowerCase()
-    .replace(/\b(?:apt|apartment|ste|suite|unit|bldg|building|fl|floor|rm|room|lot|spc|space)\b/g, '')
+    .replace(UNIT_LABEL_RE, '')
     .replace(/[^a-z0-9]/g, '');
 }
 
@@ -229,10 +303,14 @@ function bareUnit(unit) {
  * Tolerates a missing direction ("8120 Florentine Rd" vs "8120 E Florentine Rd"), a missing
  * street suffix, and different unit labels ("Ste B" vs "#B"). Never matches when both sides
  * give a direction or suffix and they differ ("100 N Main" is not "100 S Main").
+ * unitA / unitB: the stops' Unit fields, when they have one.
  */
-export function addressesLikelySame(rawA, rawB) {
+export function addressesLikelySame(rawA, rawB, unitA = '', unitB = '') {
   const a = parseDisplayAddress(rawA, '');
   const b = parseDisplayAddress(rawB, '');
+  // A stop's own Unit field (v1.29) wins over a unit written inside its address
+  if (unitA) a.unit = unitA;
+  if (unitB) b.unit = unitB;
   if (!a.normalizedStreet || !b.normalizedStreet) return false;
   if (a.houseNumber === 'STOP' || b.houseNumber === 'STOP') {
     return normalizeAddressKey(rawA) === normalizeAddressKey(rawB);
@@ -353,6 +431,11 @@ export function navDestination(stop) {
   return street || raw;
 }
 
+/**
+ * Single-stop link: Google Maps search (`/maps/search/?api=1&query=`), Android auto-start
+ * (`google.navigation:q=`) when useDirectIntent is on, or Waze (`waze.com/ul?q=…&navigate=yes`).
+ * `areaLabel` is unused (navigation never adds the Route City); kept so callers don't change.
+ */
 export function buildSingleStopMapsUrl(stop, areaLabel = '', options = {}) {
   const dest = navDestination(stop);
   if (!dest) return 'https://www.google.com/maps';
@@ -457,7 +540,7 @@ export function extractAddressesFromOCRText(ocrText) {
   };
 
   const isUnitLine = (line) => {
-    return /^(?:(?:APT|APARTMENT|STE|SUITE|UNIT|BLDG|FL|FLOOR|LOT)\b\.?|#)\s*[\w-]{1,8}$/i.test(line.trim());
+    return UNIT_ONLY_RE.test(line.trim());
   };
 
   for (let i = 0; i < rawLines.length; i++) {
@@ -537,11 +620,11 @@ function metersBetween(a, b) {
  */
 export function stopsLikelyDuplicate(a, b) {
   if (!a || !b) return false;
-  if (addressesLikelySame(a.rawAddress, b.rawAddress)) return true;
+  if (addressesLikelySame(a.rawAddress, b.rawAddress, a.unit, b.unit)) return true;
   const hasCoords = (s) => typeof s.lat === 'number' && typeof s.lon === 'number';
   if (!hasCoords(a) || !hasCoords(b)) return false;
-  const da = parseDisplayAddress(a.rawAddress, '');
-  const db = parseDisplayAddress(b.rawAddress, '');
+  const da = stopDisplay(a);
+  const db = stopDisplay(b);
   if (da.houseNumber === 'STOP' || db.houseNumber === 'STOP') return false;
   const house = (h) => String(h || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   if (!house(da.houseNumber) || house(da.houseNumber) !== house(db.houseNumber)) return false;

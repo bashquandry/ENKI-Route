@@ -1,5 +1,7 @@
 import {
   parseDisplayAddress,
+  stopDisplay,
+  splitUnit,
   isSameStreet,
   buildSingleStopMapsUrl,
   buildBatchMapsUrl,
@@ -34,7 +36,6 @@ import {
   suggestAddresses,
   resolveSuggestion,
   newSuggestSession,
-  addressIdentity,
   testGoogleKey,
   googleProblem,
   setLookupRangeMiles,
@@ -143,7 +144,7 @@ const state = {
   activeStopId: null,
   areaLabel: '',
   gpsCoords: null,
-  returnHub: null, // { lat, lon, savedAt } when "Return here" is on
+  returnHub: null, // { lat, lon } when "Return here" is on
   ...Object.fromEntries(SETTINGS.map((s) => [s.key, s.def])),
   currentView: 'drive'
 };
@@ -175,7 +176,7 @@ let viewingDeliveredId = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.28';
+const APP_VERSION = '1.29';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -450,7 +451,7 @@ function askDuplicateAddressDecision(existingStop, incomingItem) {
     const yesBtn = document.getElementById('dup-yes-btn');
     const noBtn = document.getElementById('dup-no-btn');
 
-    const disp = parseDisplayAddress(existingStop.rawAddress, state.areaLabel);
+    const disp = stopDisplay(existingStop, state.areaLabel);
     const curPkgs = existingStop.packages || 1;
     const addPkgs = incomingItem.packages || 1;
 
@@ -482,7 +483,7 @@ async function offerMergeDuplicateStops() {
   if (groups.length === 0) return 0;
 
   const lines = groups.map((group) => {
-    const disp = parseDisplayAddress(group[0].rawAddress, state.areaLabel);
+    const disp = stopDisplay(group[0], state.areaLabel);
     const pkgs = group.reduce((sum, s) => sum + (s.packages || 1), 0);
     return `• ${disp.houseNumber} ${disp.streetName}${disp.unit ? ' ' + disp.unit : ''} — ${group.length} stops, ${pkgs} pkg${pkgs > 1 ? 's' : ''}`;
   });
@@ -752,7 +753,7 @@ async function addStopsWithDuplicateCheck(newItems) {
     const raw = String(item.rawAddress || '').trim();
     if (!raw) continue;
 
-    const existing = state.stops.find((s) => !s.done && addressesLikelySame(s.rawAddress, raw));
+    const existing = state.stops.find((s) => !s.done && addressesLikelySame(s.rawAddress, raw, s.unit, item.unit));
 
     if (existing) {
       const isMultiple = await askDuplicateAddressDecision(existing, item);
@@ -779,6 +780,7 @@ async function addStopsWithDuplicateCheck(newItems) {
     const newStop = {
       id: uid(),
       rawAddress: raw,
+      unit: String(item.unit || '').trim(), // its own field (v1.29): shown and used for duplicates, never looked up or navigated to
       zone: item.zone || '',
       note: item.note || '',
       packages: Math.max(1, parseInt(item.packages, 10) || 1),
@@ -819,7 +821,7 @@ function undoLastAdd() {
   for (const action of [...actions].reverse()) {
     const stop = state.stops.find((s) => s.id === action.stopId);
     if (!stop) continue;
-    const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+    const disp = stopDisplay(stop, state.areaLabel);
     const label = `${disp.houseNumber} ${disp.streetName}`;
     if (action.type === 'add') {
       if (stop.done) continue; // never silently remove a delivered stop
@@ -951,6 +953,8 @@ function switchView(viewName, loaderSubTab = null) {
     switchLoaderTab(loaderSubTab);
   }
 
+  if (viewName === 'log') renderShiftLogs();
+
   if (viewName === 'map') {
     fitMapOnNextDraw = true;
     setTimeout(() => {
@@ -1037,7 +1041,7 @@ function renderDriveHUD() {
 
   // Case 3: Active Stop HUD (or a delivered stop opened for Undeliver)
   const shown = viewing || current;
-  const disp = parseDisplayAddress(shown.rawAddress, state.areaLabel);
+  const disp = stopDisplay(shown, state.areaLabel);
   const overallStopNumber = viewing ? doneCount : doneCount + pendingIndex + 1;
   const pct = Math.round((doneCount / totalStops) * 100);
   const pendingBatchCount = Math.min(10, pendingTotal - pendingIndex);
@@ -1053,7 +1057,7 @@ function renderDriveHUD() {
   `;
 
   if (viewing) {
-    const cur = current ? parseDisplayAddress(current.rawAddress, state.areaLabel) : null;
+    const cur = current ? stopDisplay(current, state.areaLabel) : null;
     nextCardHtml = `
       <div class="hud-next-card">
         <div class="hud-next-header">
@@ -1065,7 +1069,7 @@ function renderDriveHUD() {
       </div>
     `;
   } else if (next) {
-    const nextDisp = parseDisplayAddress(next.rawAddress, state.areaLabel);
+    const nextDisp = stopDisplay(next, state.areaLabel);
     const sameSt = isSameStreet(current, next, state.areaLabel);
     const eyebrowText = sameSt ? 'Same Street — Next Stop' : 'Up Next';
     nextCardHtml = `
@@ -1162,7 +1166,7 @@ function renderDriveHUD() {
         ${viewing
           ? '<button id="hud-back-route-btn" class="sec-btn" type="button">← Back to Route</button>'
           : '<button id="hud-prev-btn" class="sec-btn" type="button">← Previous</button>'}
-        <button id="hud-batch-btn" class="sec-btn batch-sec" type="button">${isWaze ? `Maps Batch ${pendingBatchCount} ↗` : `Batch Next ${pendingBatchCount} ↗`}</button>
+        <button id="hud-batch-btn" class="sec-btn batch-sec" type="button">${isWaze ? `Batch ${pendingBatchCount} ↗` : `Batch Next ${pendingBatchCount} ↗`}</button>
         <button id="hud-all-stops-btn" class="sec-btn" type="button">Stops (${pendingTotal})</button>
       </div>
     </div>
@@ -1311,33 +1315,27 @@ function renderStopsView() {
   const batchBtn = document.getElementById('batch-first10-btn');
   if (batchBtn) {
     const n = Math.min(10, pending.length);
-    const prefix = state.navApp === 'waze' ? 'Maps Batch' : 'Batch First';
+    const prefix = state.navApp === 'waze' ? 'Batch' : 'Batch First';
     batchBtn.textContent = n > 0 ? `${prefix} ${n} ↗` : 'No Stops Left';
     batchBtn.disabled = n === 0;
   }
 
+  // Stops and packages left / total, with the same icons as the Drive progress strip
   const heading = document.getElementById('stops-list-heading');
   if (heading) {
     const toCheck = pending.filter(isUnverified).length;
-    const checking = addressCheckProgress ? ` · checking ${addressCheckProgress.done}/${addressCheckProgress.total}` : '';
-    heading.textContent = `Stops (${pending.length} Remaining · ${state.stops.length} Total)${toCheck ? ` · ⚠ ${toCheck}` : ''}${checking}`;
-  }
-
-  const pkgSummary = document.getElementById('stops-pkg-summary');
-  if (pkgSummary) {
-    pkgSummary.textContent = state.stops.length > 0
-      ? `Packages: ${totalPackageCount(pending)} Remaining · ${totalPackageCount(state.stops)} Total`
-      : '';
+    const leftPkgs = totalPackageCount(pending);
+    const allPkgs = totalPackageCount(state.stops);
+    heading.innerHTML = [
+      `<span class="hud-stat" title="Stops left / total" aria-label="${pending.length} of ${state.stops.length} stops left">${STAT_ICONS.flag}${pending.length}/${state.stops.length}</span>`,
+      `<span class="hud-stat" title="Packages left / total" aria-label="${leftPkgs} of ${allPkgs} packages left">${STAT_ICONS.box}${leftPkgs}/${allPkgs}</span>`,
+      toCheck ? `<span class="hud-stat tone-danger" title="Not verified">⚠ ${toCheck}</span>` : '',
+      addressCheckProgress ? `<span class="hud-stat stops-checking">checking ${addressCheckProgress.done}/${addressCheckProgress.total}</span>` : ''
+    ].join('');
   }
 
   const hubToggle = document.getElementById('return-hub-toggle');
   if (hubToggle && !hubToggle.disabled) hubToggle.checked = Boolean(state.returnHub);
-  const hubStatus = document.getElementById('return-hub-status');
-  if (hubStatus && !hubToggle?.disabled) {
-    hubStatus.textContent = state.returnHub
-      ? `Hub saved ${new Date(state.returnHub.savedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} — button appears when all stops are done`
-      : 'Save this spot as your return hub';
-  }
 
   const listEl = document.getElementById('stops-list');
   if (!listEl) return;
@@ -1355,7 +1353,7 @@ function renderStopsView() {
   listEl.innerHTML = orderedDisplay
     .map((stop, idx) => {
       const isCurrent = !stop.done && stop.id === state.activeStopId;
-      const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+      const disp = stopDisplay(stop, state.areaLabel);
 
       return `
         <div class="stop-row ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''} ${isUnverified(stop) ? 'unverified' : ''}" data-stop-id="${escapeHtml(stop.id)}" data-pending="${!stop.done}">
@@ -1747,7 +1745,7 @@ function initOrUpdateMap() {
     }
 
     group.forEach(({ stop, num }, i) => {
-      const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
+      const disp = stopDisplay(stop, state.areaLabel);
       const item = document.createElement('div');
       item.className = 'map-pop-item';
       item.innerHTML = `
@@ -1866,16 +1864,9 @@ function renderShiftLogs() {
       return `
         <div class="log-card" data-log-id="${escapeHtml(log.id)}">
           <div class="log-card-header">
-            <div>
-              <div class="log-date">${escapeHtml(dateStr)}${windowStr ? ` · ${escapeHtml(windowStr)}` : ''}</div>
-              <div class="log-meta">
-                ${log.carrier && log.carrier !== 'None' ? `${escapeHtml(log.carrier)}` : 'Route'}
-                ${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
-              </div>
-            </div>
-            <div class="log-card-actions">
-              <button class="text-action-btn" data-toggle-log="${escapeHtml(log.id)}" type="button">Details</button>
-              <button class="text-action-btn tone-danger" data-delete-log="${escapeHtml(log.id)}" type="button">Delete</button>
+            <div class="log-date">${escapeHtml(dateStr)}</div>
+            <div class="log-meta">
+              ${windowStr ? `${escapeHtml(windowStr)} · ` : ''}${log.carrier && log.carrier !== 'None' ? `${escapeHtml(log.carrier)}` : 'Route'}${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
             </div>
           </div>
 
@@ -1887,11 +1878,17 @@ function renderShiftLogs() {
             <span class="log-stat-pill tone-violet">${log.totalPackages || log.totalStops} Pkgs</span>
           </div>
 
+          <!-- Actions on their own row, so the title has the full width -->
+          <div class="log-card-actions">
+            <button class="text-action-btn" data-toggle-log="${escapeHtml(log.id)}" type="button">Details</button>
+            <button class="text-action-btn tone-danger" data-delete-log="${escapeHtml(log.id)}" type="button">Delete</button>
+          </div>
+
           <div id="log-details-${escapeHtml(log.id)}" class="log-stops-details">
             ${log.startedAt ? `<div class="log-shift-start">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
             ${(log.stops || [])
               .map((s, idx) => {
-                const d = parseDisplayAddress(s.rawAddress, log.areaLabel);
+                const d = stopDisplay(s, log.areaLabel);
                 const delivClock = s.done && s.deliveredAt ? formatClockTime(s.deliveredAt) : '';
                 const splitStr = s.done && typeof s.splitMs === 'number' ? `+${formatDuration(s.splitMs)}` : '';
                 return `
@@ -1955,7 +1952,8 @@ function renderAll() {
   renderCarrierBadge();
   renderDriveHUD();
   renderStopsView();
-  renderShiftLogs();
+  // The Log is built only when it's on screen (it holds every saved shift); opening it builds it
+  if (state.currentView === 'log') renderShiftLogs();
   if (state.currentView === 'map') {
     initOrUpdateMap();
   }
@@ -2017,6 +2015,7 @@ async function handleNewShiftClick() {
     totalPackages,
     stops: state.stops.map((s) => ({
       rawAddress: s.rawAddress,
+      unit: s.unit || '',
       zone: s.zone || '',
       pkgZones: getPkgZones(s),
       note: s.note || '',
@@ -2214,7 +2213,7 @@ function resetAddressAssist(stop, { autoSuggest = false } = {}) {
   hideAddrSuggestions();
   setAddrStatus('');
   const placeBtn = document.getElementById('edit-place-on-map-btn');
-  if (placeBtn) placeBtn.hidden = !stop || stop.done;
+  if (placeBtn) placeBtn.hidden = !stop || stop.done || stop.addrCheck === 'ok'; // only ⚠ / unchecked stops
   if (stop?.addrCheck === 'ok') {
     const by = { google: ' by Google', 'google-pick': ' (picked from Google)', manual: ' (placed on map)', demo: ' (demo stop)' }[stop.addrSource] || '';
     setAddrStatus(`✓ Address verified${by}`, 'ok');
@@ -2277,7 +2276,7 @@ async function pickAddrSuggestion(suggestion) {
   if (!suggestion) return;
   const input = document.getElementById('edit-addr-input');
   setAddrStatus('Getting exact location...', '');
-  const result = await resolveSuggestion(suggestion, { unit: addressIdentity(input.value).unit });
+  const result = await resolveSuggestion(suggestion, { unit: '' }); // fills the address box only; the Unit box stays
   if (!result.verified) {
     setAddrStatus("That suggestion isn't a house address. Pick another or type the number.", 'warn');
     return;
@@ -2306,6 +2305,7 @@ function openEditModal(stopId) {
 
   document.getElementById('edit-modal-title').textContent = 'Edit Stop';
   document.getElementById('edit-addr-input').value = stop.rawAddress;
+  document.getElementById('edit-unit-input').value = stop.unit || '';
   document.getElementById('edit-note-input').value = stop.note || '';
   document.getElementById('edit-delete-btn').textContent = 'Delete';
   document.getElementById('edit-save-btn').textContent = 'Save';
@@ -2325,6 +2325,7 @@ function openVerifyAddModal(parsedItem, resumeVoiceAfter = false, title = 'Confi
 
   document.getElementById('edit-modal-title').textContent = title;
   document.getElementById('edit-addr-input').value = parsedItem.rawAddress || '';
+  document.getElementById('edit-unit-input').value = parsedItem.unit || '';
   document.getElementById('edit-note-input').value = parsedItem.note || '';
   document.getElementById('edit-delete-btn').textContent = 'Cancel';
   document.getElementById('edit-save-btn').textContent = 'Add Stop';
@@ -2575,7 +2576,6 @@ function initApp() {
   // "Return here" toggle: on = save current GPS position as the return hub
   const hubToggle = document.getElementById('return-hub-toggle');
   hubToggle?.addEventListener('change', async () => {
-    const hubStatus = document.getElementById('return-hub-status');
     if (!hubToggle.checked) {
       state.returnHub = null;
       saveState();
@@ -2584,10 +2584,9 @@ function initApp() {
       return;
     }
     hubToggle.disabled = true;
-    if (hubStatus) hubStatus.textContent = 'Reading GPS...';
     try {
       const { pos } = await readGps({ timeoutMs: 8000 });
-      state.returnHub = { lat: pos.lat, lon: pos.lon, savedAt: Date.now() };
+      state.returnHub = { lat: pos.lat, lon: pos.lon };
       saveState();
       showToast('Return hub saved at your current location');
     } catch {
@@ -2904,8 +2903,11 @@ function initApp() {
   });
 
   document.getElementById('edit-save-btn')?.addEventListener('click', async () => {
-    const newAddr = document.getElementById('edit-addr-input').value.trim();
+    let newAddr = document.getElementById('edit-addr-input').value.trim();
+    let newUnit = document.getElementById('edit-unit-input').value.trim();
     const newNote = document.getElementById('edit-note-input').value.trim();
+    // A unit typed into the address box (Unit box empty) is moved to the Unit field
+    if (!newUnit) ({ address: newAddr, unit: newUnit } = splitUnit(newAddr));
     if (!newAddr) {
       showToast('Address cannot be empty');
       return;
@@ -2917,6 +2919,7 @@ function initApp() {
       closeEditModal(false);
       const item = {
         rawAddress: newAddr,
+        unit: newUnit,
         zone: editingPkgZones.find(Boolean) || '',
         pkgZones: editingPkgZones.slice(),
         note: newNote,
@@ -2950,6 +2953,7 @@ function initApp() {
     } else {
       stop.rawAddress = newAddr;
     }
+    stop.unit = newUnit;
     stop.note = newNote;
     syncStopPackages(stop, editingPkgZones.slice());
 
