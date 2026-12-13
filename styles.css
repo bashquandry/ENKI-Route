@@ -1816,14 +1816,21 @@ svg.icon {
 .addr-suggest-empty { padding: 10px 12px; font-size: 0.8rem; color: var(--text-muted); }
 
 .addr-check-chip {
-  border: 1px solid #ef4444;
-  background: transparent;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #ef4444;
+  border-radius: 50%;
+  background: rgba(239, 68, 68, 0.12);
   color: #ef4444;
+  font-size: 1rem;
   font-weight: 800;
-  font-size: 0.72rem;
-  padding: 4px 6px;
+  line-height: 1;
+  padding: 0;
   cursor: pointer;
-  white-space: nowrap;
 }
 .hud-pill-warn {
   border: 1px solid #ef4444;
