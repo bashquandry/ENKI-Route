@@ -1694,13 +1694,6 @@ svg.icon {
   font-weight: 600;
 }
 
-.return-hub-status {
-  display: block;
-  font-size: 0.74rem;
-  font-weight: 500;
-  color: var(--text-muted);
-}
-
 /* Package totals line under the Stops heading */
 .stops-pkg-summary {
   font-size: 0.78rem;

@@ -144,7 +144,7 @@ const state = {
   activeStopId: null,
   areaLabel: '',
   gpsCoords: null,
-  returnHub: null, // { lat, lon, savedAt } when "Return here" is on
+  returnHub: null, // { lat, lon } when "Return here" is on
   ...Object.fromEntries(SETTINGS.map((s) => [s.key, s.def])),
   currentView: 'drive'
 };
@@ -1166,7 +1166,7 @@ function renderDriveHUD() {
         ${viewing
           ? '<button id="hud-back-route-btn" class="sec-btn" type="button">← Back to Route</button>'
           : '<button id="hud-prev-btn" class="sec-btn" type="button">← Previous</button>'}
-        <button id="hud-batch-btn" class="sec-btn batch-sec" type="button">${isWaze ? `Maps Batch ${pendingBatchCount} ↗` : `Batch Next ${pendingBatchCount} ↗`}</button>
+        <button id="hud-batch-btn" class="sec-btn batch-sec" type="button">${isWaze ? `Batch ${pendingBatchCount} ↗` : `Batch Next ${pendingBatchCount} ↗`}</button>
         <button id="hud-all-stops-btn" class="sec-btn" type="button">Stops (${pendingTotal})</button>
       </div>
     </div>
@@ -1315,7 +1315,7 @@ function renderStopsView() {
   const batchBtn = document.getElementById('batch-first10-btn');
   if (batchBtn) {
     const n = Math.min(10, pending.length);
-    const prefix = state.navApp === 'waze' ? 'Maps Batch' : 'Batch First';
+    const prefix = state.navApp === 'waze' ? 'Batch' : 'Batch First';
     batchBtn.textContent = n > 0 ? `${prefix} ${n} ↗` : 'No Stops Left';
     batchBtn.disabled = n === 0;
   }
@@ -1324,7 +1324,7 @@ function renderStopsView() {
   if (heading) {
     const toCheck = pending.filter(isUnverified).length;
     const checking = addressCheckProgress ? ` · checking ${addressCheckProgress.done}/${addressCheckProgress.total}` : '';
-    heading.textContent = `Stops (${pending.length} Remaining · ${state.stops.length} Total)${toCheck ? ` · ⚠ ${toCheck}` : ''}${checking}`;
+    heading.textContent = `Stops ${pending.length}/${state.stops.length}${toCheck ? ` · ⚠ ${toCheck}` : ''}${checking}`;
   }
 
   const pkgSummary = document.getElementById('stops-pkg-summary');
@@ -1336,12 +1336,6 @@ function renderStopsView() {
 
   const hubToggle = document.getElementById('return-hub-toggle');
   if (hubToggle && !hubToggle.disabled) hubToggle.checked = Boolean(state.returnHub);
-  const hubStatus = document.getElementById('return-hub-status');
-  if (hubStatus && !hubToggle?.disabled) {
-    hubStatus.textContent = state.returnHub
-      ? `Hub saved ${new Date(state.returnHub.savedAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} — button appears when all stops are done`
-      : 'Save this spot as your return hub';
-  }
 
   const listEl = document.getElementById('stops-list');
   if (!listEl) return;
@@ -2583,7 +2577,6 @@ function initApp() {
   // "Return here" toggle: on = save current GPS position as the return hub
   const hubToggle = document.getElementById('return-hub-toggle');
   hubToggle?.addEventListener('change', async () => {
-    const hubStatus = document.getElementById('return-hub-status');
     if (!hubToggle.checked) {
       state.returnHub = null;
       saveState();
@@ -2592,10 +2585,9 @@ function initApp() {
       return;
     }
     hubToggle.disabled = true;
-    if (hubStatus) hubStatus.textContent = 'Reading GPS...';
     try {
       const { pos } = await readGps({ timeoutMs: 8000 });
-      state.returnHub = { lat: pos.lat, lon: pos.lon, savedAt: Date.now() };
+      state.returnHub = { lat: pos.lat, lon: pos.lon };
       saveState();
       showToast('Return hub saved at your current location');
     } catch {
