@@ -29,7 +29,8 @@ import { parseDisplayAddress, streetGroupKey, stripUnitDesignators } from './add
  *  suggestAddresses(text, ctx)               → [Suggestion]   (Google only; [] without a key)
  *  resolveSuggestion(suggestion, { unit })   → Result
  *  newSuggestSession()                       start a new typing session (one Google billing session)
- *  testGoogleKey(ctx)                        → number of results (throws with Google's message on a bad key)
+ *  testGoogleKey()                           → number of results (throws with Google's message on a bad key)
+ *  googleProblem()                           → Google's last refusal message, or ''
  *  getCurrentGPSPosition(timeoutMs)          → { lat, lon, accuracy }
  *  detectArea(lat, lon)                      → "Town, ST"
  *  areaCenter(areaLabel)                     → { lat, lon } | null
@@ -226,25 +227,22 @@ async function placesFetch(url, init) {
   if (!res.ok) {
     const err = new Error(data?.error?.message || `HTTP ${res.status}`);
     err.status = res.status;
+    lastGoogleError = err.message;
     throw err;
   }
+  lastGoogleError = '';
   return data;
 }
 
-async function googleAutocomplete(text, near, sessionToken) {
+const MAX_SUGGESTION_KM = 60; // suggestions farther from the driver than this are dropped
+
+async function googleAutocomplete(text, near, sessionToken, { addressesOnly = true } = {}) {
   const body = { input: text, includedRegionCodes: ['us'], languageCode: 'en' };
   if (sessionToken) body.sessionToken = sessionToken;
   if (near) {
-    // Only addresses within ~50 km of the driver: a bias alone let "7191 East Rogue Lane" come
-    // back as "7191 East Street, Tuba City".
-    const dLat = 0.45;
-    const dLon = 0.45 / Math.max(0.2, Math.cos((near.lat * Math.PI) / 180));
-    body.locationRestriction = {
-      rectangle: {
-        low: { latitude: near.lat - dLat, longitude: near.lon - dLon },
-        high: { latitude: near.lat + dLat, longitude: near.lon + dLon }
-      }
-    };
+    // Same request shape that worked in v1.24 (bias, not a hard restriction). Far-away
+    // results ("7191 East Street, Tuba City") are dropped below using Google's own distance.
+    body.locationBias = { circle: { center: { latitude: near.lat, longitude: near.lon }, radius: 50000 } };
     body.origin = { latitude: near.lat, longitude: near.lon };
   }
   const data = await placesFetch(`${PLACES_BASE}/places:autocomplete`, {
@@ -256,7 +254,8 @@ async function googleAutocomplete(text, near, sessionToken) {
         'suggestions.placePrediction.placeId',
         'suggestions.placePrediction.text.text',
         'suggestions.placePrediction.structuredFormat.mainText.text',
-        'suggestions.placePrediction.structuredFormat.secondaryText.text'
+        'suggestions.placePrediction.structuredFormat.secondaryText.text',
+        'suggestions.placePrediction.distanceMeters'
       ].join(',')
     },
     body: JSON.stringify(body)
@@ -267,9 +266,11 @@ async function googleAutocomplete(text, near, sessionToken) {
     .map((p) => ({
       placeId: p.placeId,
       main: p.structuredFormat?.mainText?.text || p.text?.text || '',
-      secondary: (p.structuredFormat?.secondaryText?.text || '').replace(/,\s*USA$/, '')
+      secondary: (p.structuredFormat?.secondaryText?.text || '').replace(/,\s*USA$/, ''),
+      km: typeof p.distanceMeters === 'number' ? p.distanceMeters / 1000 : null
     }))
-    .filter((p) => /^\s*[NSEW]?\d/i.test(p.main)); // street addresses only
+    .filter((p) => !addressesOnly || /^\s*[NSEW]?\d/i.test(p.main)) // street addresses only
+    .filter((p) => !near || p.km === null || p.km <= MAX_SUGGESTION_KM); // near the driver only
 }
 
 async function googleDetails(placeId, sessionToken) {
@@ -395,9 +396,17 @@ export async function resolveSuggestion(suggestion, { unit = '' } = {}) {
   }
 }
 
-export async function testGoogleKey({ near = null } = {}) {
-  const list = await googleAutocomplete('1600 Amphitheatre Pkwy, Mountain View, CA', near, newToken());
+export async function testGoogleKey() {
+  // No area limit here: the test address is in California.
+  // Any answer counts: Google may return this address as the place "Googleplex".
+  const list = await googleAutocomplete('1600 Amphitheatre Pkwy, Mountain View, CA', null, newToken(), { addressesOnly: false });
   return list.length;
+}
+
+/** Google's last refusal message (bad key, site not allowed, quota), or '' if the last call worked. */
+let lastGoogleError = '';
+export function googleProblem() {
+  return lastGoogleError;
 }
 
 /* ------------------------------- public: position & area ------------------------------- */

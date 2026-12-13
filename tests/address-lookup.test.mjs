@@ -126,13 +126,20 @@ test('Route City ZIP and county are never sent to lookups', async () => {
   assert.equal(sent, '5555 N Example Rd, AZ');
 });
 
-test('Google suggestions are limited to the area around the driver', async () => {
+test('Google suggestions far from the driver are dropped (request shape as in v1.24)', async () => {
   L.setGoogleMapsKey('AIzaTEST');
   let body = null;
-  responders = { 'places:autocomplete': (u, init) => { body = JSON.parse(init.body); return { body: { suggestions: [] } }; } };
-  await L.suggestAddresses('7191 East Example Lane', { areaLabel: 'Yavapai County, AZ 86341', near });
-  assert.ok(body.locationRestriction?.rectangle, 'restricted to a box, not just biased');
-  const { low, high } = body.locationRestriction.rectangle;
-  assert.ok(low.latitude < near.lat && high.latitude > near.lat && high.latitude - low.latitude < 1.0);
+  const sug = (id, main, meters) => ({ placePrediction: { placeId: id, distanceMeters: meters, structuredFormat: { mainText: { text: main }, secondaryText: { text: 'AZ, USA' } } } });
+  responders = { 'places:autocomplete': (u, init) => { body = JSON.parse(init.body); return { body: { suggestions: [sug('near', '7191 E Example Ln', 3000), sug('far', '7191 East Street', 250000)] } }; } };
+  const list = await L.suggestAddresses('7191 East Example Lane', { areaLabel: 'Yavapai County, AZ 86341', near });
+  assert.deepEqual(list.map((s) => s.placeId), ['near']);
+  assert.ok(body.locationBias?.circle && !body.locationRestriction);
+  L.setGoogleMapsKey('');
+});
+
+test('Settings Test counts any Google answer (the test address can come back as a place name)', async () => {
+  L.setGoogleMapsKey('AIzaTEST');
+  responders = { 'places:autocomplete': () => ({ body: { suggestions: [{ placePrediction: { placeId: 'g', structuredFormat: { mainText: { text: 'Googleplex' } } } }] } }) };
+  assert.equal(await L.testGoogleKey(), 1);
   L.setGoogleMapsKey('');
 });

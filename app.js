@@ -35,6 +35,7 @@ import {
   newSuggestSession,
   addressIdentity,
   testGoogleKey,
+  googleProblem,
   getCurrentGPSPosition,
   detectArea
 } from './address-lookup.js';
@@ -126,7 +127,7 @@ let voiceLoaderInstance = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.25';
+const APP_VERSION = '1.26';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -623,11 +624,18 @@ async function verifyStops(stops, { recheck = false, onProgress } = {}) {
     saveState();
     scheduleCheckRender();
   }
+  // Tell the driver once if Google refused (wrong site in the key's restrictions, quota, bad key)
+  const problem = hasGoogleKey() ? googleProblem() : '';
+  if (problem && problem !== lastGoogleWarning) {
+    lastGoogleWarning = problem;
+    showToast(`Google lookups refused: ${problem.slice(0, 120)}`);
+  }
   return targets.length;
 }
 
 let verifyChain = Promise.resolve();
 let addressCheckProgress = null; // { done, total } while addresses are being checked
+let lastGoogleWarning = '';
 let checkRenderTimer = null;
 
 /** Redraw the lists at most twice a second while addresses are being checked. */
@@ -2796,7 +2804,7 @@ function initApp() {
     const previous = state.googleMapsKey;
     setGoogleMapsKey(key);
     try {
-      const n = await testGoogleKey(lookupContext());
+      const n = await testGoogleKey();
       statusEl.textContent = n > 0
         ? '✓ Key works. Tap Save Settings to use it.'
         : 'Key answered but returned no addresses — check that Places API (New) is enabled.';
