@@ -3,7 +3,7 @@
 A free, offline-capable Progressive Web App (PWA) for delivery drivers, built for an Android phone on a dash mount. Load your stops by voice while you load the car, put them in a good order, then drive the route from a big, high-contrast heads-up display.
 
 **Live app:** https://stupendous-kleicha-0e6276.netlify.app/
-**Current version:** v1.28
+**Current version:** v1.29
 
 ---
 
@@ -27,10 +27,11 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
   - Say **"undo"** / "delete last" to remove the last add, or **"stop listening"** to finish.
   - Tones and vibration confirm each add and undo.
 - **Manual:** type an address, or use the keyboard's own mic to dictate.
+- **Unit (v1.29):** every stop has its own **Unit** box (Apt, Ste, Space, Box, PO Box…). Spoken units are split out automatically: the end of the address is the unit when it starts with a unit word and either follows a street ending ("1279 Happy Dr Apt Rear") or has a number or single letter ("8117 N Sunset Ridge Space 12"); anything else stays in the address and you fix it in the confirm popup. A unit typed into the address box is moved to the Unit box. The unit is shown on Drive, the Stops list, map pins and the Log, and used by the duplicate check, but it's never sent to Maps, Waze or the address lookups.
 - **Confirm each address** (optional, in Settings): every new stop opens a popup to check the address, zones, package count and note before it's added.
-- **Address check (v1.24):** every new stop is looked up: Photon and Nominatim (free) first, then Google with your own key (see below). A stop is **verified** only when the same house number on the same street comes back (a street-only or range estimate doesn't count). Verified stops get a pin and join Optimize. Others get a light red row and **⚠ Not verified**: tap it to pick Google's suggestion, fix the address, or **📍 Place on Map** (drag the pin to the house). Typing an address shows Google suggestions as you type. Each Google request has a 4-second limit: if Google doesn't answer in time the stop is marked not verified and you can fix or place it yourself. Address checks run one at a time (Optimize waits for a check that's already running), so no stop is looked up twice.
+- **Address check (v1.24):** every new stop is looked up: Photon and Nominatim (free) first, then Google with your own key (see below). A stop is **verified** only when the same house number on the same street comes back (a street-only or range estimate doesn't count). Verified stops get a pin and join Optimize. Others get a light red row and **⚠ Not verified**: tap it to pick Google's suggestion, fix the address, or **📍 Place on Map** (drag the pin to the house; shown only for stops that aren't verified). Typing an address shows Google suggestions as you type. Each Google request has a 4-second limit: if Google doesn't answer in time the stop is marked not verified and you can fix or place it yourself. Address checks run one at a time (Optimize waits for a check that's already running), so no stop is looked up twice.
 - **Navigation never depends on the lookup:** Maps / Waze / Batch get just the house number and street (no ZIP, unit or coordinates) and find the house themselves.
-- **Duplicate detection:** adding an address that's already on the route asks whether it's another package for that stop (+1) instead of a new stop.
+- **Duplicate detection:** adding an address (with the same unit) that's already on the route asks whether it's another package for that stop (+1) instead of a new stop. "Apt B" and "Apartment B" count as the same unit; "Apt B" and "Apt C" don't.
 - **Route City / ZIP** box (or the GPS button to fill it from your location) so short addresses are found in the right town. Only the city and state are added to addresses (v1.24): the box's ZIP is where you were when it was set, and a wrong ZIP made Google Maps / Waze fail to find a street. Changing the Route City (typed or GPS) to a different town re-checks every stop that isn't delivered, except stops you placed on the map or picked from Google's suggestions; changing only the ZIP does nothing.
 - **Return here:** saves your current spot (e.g. the hub) as the place to navigate back to at the end of the route.
 - *Scan* (photo/label OCR) and *Manifest* (paste a list) are turned off for now while they're reworked — see [TODO.md](TODO.md).
@@ -47,10 +48,10 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Batch Next 10 ↗ / Batch First 10 ↗:** opens up to 10 stops as one chained Google Maps route.
 
 ### Stops, map and shift log
-- **Stops** tab: full list with package totals, edit (address, zones, package count, note), delete, and drag to reorder. Delivered stops show ✓; tapping one opens it in the Drive view, where **↩ Undeliver** puts it back on the route (a tap on its own never changes it).
+- **Stops** tab: full list with package totals, edit (address, unit, zones, package count, note), delete, and drag to reorder. Delivered stops show ✓; tapping one opens it in the Drive view, where **↩ Undeliver** puts it back on the route (a tap on its own never changes it).
 - **Preview** tab: map (Leaflet + OpenStreetMap) with numbered pins for every verified stop; each pin can show the stop in Drive or open it in Maps/Waze. Stops at the same spot (e.g. units in one building) share one pin labelled with all their numbers (e.g. `4,5` or `7+3`). The map is a picture of the Stops list: reorder the list or Optimize and the map follows. It keeps your zoom while you're on it and fits all pins when you open it. **📍 Place on Map** (from a not-verified stop) shows a draggable pin here.
 - **New Shift** saves the finished route to the **Log** and clears it; **Reset Shift** clears without saving.
-- **Log** tab: one card per shift with date, time window, carrier, area, total time, average time between deliveries, delivered/incomplete counts and packages. **Details** shows each stop with its delivery time and split.
+- **Log** tab: one card per shift with date, time window, carrier, area, total time, average time between deliveries, delivered/incomplete counts and packages. **Details** shows each stop with its delivery time and split. The Log is built only when you open its tab.
 
 ### Settings
 - Navigation app (Google Maps / Waze), driving service shown in the header (UPS, Amazon Flex, FedEx, USPS, DHL, Independent/Courier, or none), confirm-each-address, route optimization options, auto-start navigation.
@@ -113,7 +114,7 @@ The key stays on the phone (not in the code, not in backups).
 | `common.js` | Small helpers shared by the modules below: distance (`haversineKm`), `fetchWithTimeout`, the US state list. | Plain functions and data only. |
 | `address-lookup.js` | **Address lookup module**: address in → verified location or "not verified" out. All lookup services (Photon, Nominatim, Google Places API (New)) live here, plus GPS position, Route City detection (`getCurrentGPSPosition`, `detectArea`) and the lookup range (`setLookupRangeMiles`). | Never touches stops or the screen; never throws from a lookup. |
 | `optimizer.js` | **Route optimization module**: stops + settings + `locationOf` in → stops in driving order out. OSRM road times, Haversine fallback. | Never looks anything up; never changes stop objects; stops without a location keep their place. |
-| `address-utils.js` | Address text helpers: voice/typed line parsing (car zones, notes), HUD display parts, duplicate detection, per-package car zones (`pkgZones` helpers), navigation links (`navDestination`), and the manifest/OCR text parsers. | Navigation text is separate from lookup text. Change package counts only through its helpers. |
+| `address-utils.js` | Address text helpers: voice/typed line parsing (car zones, notes), the one unit-word list and `splitUnit`, HUD display parts (`stopDisplay`), duplicate detection, per-package car zones (`pkgZones` helpers), navigation links (`navDestination`), and the manifest/OCR text parsers. | Navigation text is separate from lookup text. Change package counts only through its helpers. |
 | `scanner.js` | Hands-free voice loader (`VoiceStopLoader`) and feedback tones (in use), and the photo OCR / Gemini scanner (Scan tab, turned off). | |
 | `sw.js` | Service worker: caches `APP_SHELL` for offline use; lookup, routing and map-tile services are never cached. | Holds `CACHE_NAME`; new app files go in `APP_SHELL`. |
 | `styles.css` | All styling; night theme in `:root`, day theme in `[data-theme="day"]`. | |
