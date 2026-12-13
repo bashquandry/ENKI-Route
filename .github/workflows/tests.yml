@@ -13,7 +13,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Navigation links, route optimization, address lookup
+      - name: Navigation links, address text, route optimization, address lookup
         run: node --test tests/*.test.mjs
       - name: Every app file parses
         run: for f in *.js; do node --check "$f" || exit 1; done

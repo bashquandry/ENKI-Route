@@ -118,6 +118,6 @@ The key stays on the phone (not in the code, not in backups).
 | `sw.js` | Service worker: caches `APP_SHELL` for offline use; lookup, routing and map-tile services are never cached. | Holds `CACHE_NAME`; new app files go in `APP_SHELL`. |
 | `styles.css` | All styling; night theme in `:root`, day theme in `[data-theme="day"]`. | |
 | `manifest.webmanifest`, `*.png` | PWA install name and icons. | |
-| `tests/*.test.mjs` | Automatic checks (Node's built-in runner, no packages): navigation links, optimizer, address lookup. Run on every pull request by `.github/workflows/tests.yml`, which also syntax-checks every `*.js`. | Run locally: `node --test tests/*.test.mjs` |
+| `tests/*.test.mjs` | Automatic checks (Node's built-in runner, no packages): navigation links, address text (units), optimizer, address lookup. Run on every pull request by `.github/workflows/tests.yml`, which also syntax-checks every `*.js`. | Run locally: `node --test tests/*.test.mjs` |
 | `AGENTS.md` (`CLAUDE.md` points to it) | Rules for anyone (person or AI) changing the code. | Read before changing code. |
 | `TODO.md` | Planned work: cloud backup, Scan, Manifest. | |

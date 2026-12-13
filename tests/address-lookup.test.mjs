@@ -133,6 +133,18 @@ test('voice spellings match the service: "MC worter" / "view crest" / "e" for Ea
   }
 });
 
+test('addresses with any unit word verify when the service returns that house', async () => {
+  responders = {
+    photon: () => ({ body: { features: [photonFeature(34.66, -112.32, { housenumber: '123', street: 'Main Street', city: 'Prescott Valley' })] } }),
+    nominatim: () => ({ body: [] })
+  };
+  for (const unit of ['Apt 4', 'Spc 4', 'Space 4', 'Rm 4', 'Room 4', 'Building 2', 'Floor 3', 'Lot 7', '#5']) {
+    const r = await L.lookupAddress(`123 Main St ${unit}`, ctx);
+    assert.equal(r.verified, true, unit);
+    assert.match(r.matchedAddress, /^123 Main Street \S+.*, Prescott Valley/, `${unit}: unit kept on the verified address`);
+  }
+});
+
 test('Route City ZIP and county are never sent to lookups', async () => {
   assert.equal(L.areaHint('Yavapai County, AZ 86341'), 'AZ');
   assert.equal(L.areaHint('Prescott Valley, AZ 86314'), 'Prescott Valley, AZ');
