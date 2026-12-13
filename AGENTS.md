@@ -37,6 +37,11 @@ no build step, no npm dependencies. Hosted on Netlify, deployed from `main`.
   `copyLocation`, and the rest of the app reads locations only through `locationOf`. Locations set by
   hand (`addrSource` 'manual', 'google-pick', 'demo') are never replaced by an automatic re-check.
 - Every address check goes through `verifyStops` (one queue: never two checks at once).
+- Background redraws (address checks) use `scheduleCheckRender` / `renderAllWhenIdle`, which wait
+  until no finger is on the screen, so taps and drags are never lost. Don't call `renderAll` from
+  background work directly.
+- Manifest import is `parseManifest` (address-utils.js, plain text / CSV in → stops out); stops
+  then go through `addStopsWithDuplicateCheck(items, { duplicatesAsPackages: true })`.
 - `common.js` holds helpers shared by the modules (distance, `fetchWithTimeout`, US states): use them,
   don't copy them.
 - Styling goes in styles.css. Inline `style=""` only for a value computed for one element (a width,

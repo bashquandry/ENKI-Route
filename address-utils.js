@@ -570,23 +570,80 @@ export function extractAddressesFromOCRText(ocrText) {
   return results;
 }
 
+/* ==========================================
+   MANIFEST IMPORT (paste, .txt or .csv) — addresses only
+   A plain function (text in → stops out) so a future back-end push can reuse it. No car zones
+   are read ("Front St" stays a street); zones, notes and packages are added afterwards.
+   ========================================== */
+
+/** Split one CSV line into cells (handles "quoted, cells" and "" inside quotes). */
+function csvCells(line) {
+  const cells = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quoted) {
+      if (ch === '"' && line[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ',') { cells.push(cell.trim()); cell = ''; }
+    else cell += ch;
+  }
+  cells.push(cell.trim());
+  return cells;
+}
+
+const MANIFEST_COLUMNS = {
+  address: ['address', 'street', 'street address', 'address1', 'address 1', 'address line 1'],
+  unit: ['unit', 'apt', 'apartment', 'suite', 'ste', 'address2', 'address 2', 'address line 2']
+};
+
 /**
- * Parse bulk pasted text (one address per line or semicolon-separated).
+ * Read a manifest: one address per line written normally, or a CSV whose header row names the
+ * columns `address,unit,city,state,zip` (only `address` is required; city / state / zip are
+ * accepted and ignored). Each row is one package: repeated rows become extra packages when added.
+ * Returns { items: [{ rawAddress, unit, zone: '', note: '', packages: 1 }], skipped: [line…] }
+ * (skipped = lines with no house number).
  */
-export function parseBulkPastedAddresses(text) {
-  if (!text) return [];
-  return String(text)
-    .split(/\r?\n|;/)
-    .map((line) =>
-      line
-        .trim()
-        .replace(/^\d{1,3}[.)]\s+(?=[NSEW]?\d{1,6}\s)/i, '')
-        .replace(/^[-•*]\s+/, '')
-        .trim()
-    )
-    .filter((line) => line.length >= 3)
-    .map((line) => parseVoiceOrRawLine(line))
+export function parseManifest(text) {
+  const lines = String(text || '')
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
     .filter(Boolean);
+  const items = [];
+  const skipped = [];
+  if (lines.length === 0) return { items, skipped };
+
+  const header = csvCells(lines[0]).map((c) => c.toLowerCase().replace(/[^a-z0-9 ]/g, '').trim());
+  const col = (names) => header.findIndex((h) => names.includes(h));
+  const addressCol = col(MANIFEST_COLUMNS.address);
+  const isCsv = addressCol !== -1;
+  const unitCol = isCsv ? col(MANIFEST_COLUMNS.unit) : -1;
+
+  for (const line of isCsv ? lines.slice(1) : lines) {
+    let address;
+    let unit = '';
+    if (isCsv) {
+      const cells = csvCells(line);
+      address = cells[addressCol] || '';
+      unit = unitCol !== -1 ? cells[unitCol] || '' : '';
+    } else {
+      address = line
+        .replace(/^\d{1,3}[.)]\s+(?=[NSEW]?\d{1,6}\s)/i, '') // "1. 123 Main St" numbering
+        .replace(/^[-•*]\s+/, ''); // bullets
+    }
+    address = address.replace(/\s+/g, ' ').trim();
+    if (!/^\d+[A-Za-z]?(?:-\d+)?\s+\S/.test(address)) {
+      if (address || unit) skipped.push(isCsv ? address || line.replace(/[,\s]+$/, '') : line);
+      continue;
+    }
+    if (!unit) ({ address, unit } = splitUnit(address));
+    items.push({ rawAddress: address, unit: unit.trim(), zone: '', note: '', packages: 1 });
+  }
+  return { items, skipped };
 }
 
 /**

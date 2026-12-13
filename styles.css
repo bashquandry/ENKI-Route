@@ -1676,10 +1676,30 @@ svg.icon {
 }
 
 /* Return-hub toggle under the City/ZIP + GPS row */
-.return-hub-row {
-  padding-top: 10px;
-  font-size: 0.9rem;
-  font-weight: 600;
+/* 📌 Return-here pin next to the GPS button: teal when a return location is pinned */
+.pin-btn.active {
+  background: var(--enki-teal);
+  color: var(--enki-teal-fg);
+}
+
+/* Manifest pane */
+.manifest-status { color: var(--zone-amber); }
+.manifest-help summary {
+  cursor: pointer;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  padding: 4px 0;
+}
+.manifest-help .helper-hint { margin-top: 6px; }
+.manifest-example {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--surface-input);
+  color: var(--text);
+  font-size: 0.74rem;
+  overflow-x: auto;
+  white-space: pre;
 }
 
 /* Stops list header: stops and packages left / total, with the Drive strip's icons */
