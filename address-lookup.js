@@ -29,7 +29,8 @@ import { parseDisplayAddress, streetGroupKey, stripUnitDesignators } from './add
  *  suggestAddresses(text, ctx)               → [Suggestion]   (Google only; [] without a key)
  *  resolveSuggestion(suggestion, { unit })   → Result
  *  newSuggestSession()                       start a new typing session (one Google billing session)
- *  testGoogleKey(ctx)                        → number of results (throws with Google's message on a bad key)
+ *  testGoogleKey()                           → number of results (throws with Google's message on a bad key)
+ *  googleProblem()                           → Google's last refusal message, or ''
  *  getCurrentGPSPosition(timeoutMs)          → { lat, lon, accuracy }
  *  detectArea(lat, lon)                      → "Town, ST"
  *  areaCenter(areaLabel)                     → { lat, lon } | null
@@ -226,8 +227,10 @@ async function placesFetch(url, init) {
   if (!res.ok) {
     const err = new Error(data?.error?.message || `HTTP ${res.status}`);
     err.status = res.status;
+    lastGoogleError = err.message;
     throw err;
   }
+  lastGoogleError = '';
   return data;
 }
 
@@ -395,9 +398,16 @@ export async function resolveSuggestion(suggestion, { unit = '' } = {}) {
   }
 }
 
-export async function testGoogleKey({ near = null } = {}) {
-  const list = await googleAutocomplete('1600 Amphitheatre Pkwy, Mountain View, CA', near, newToken());
+export async function testGoogleKey() {
+  // No area limit here: the test address is in California.
+  const list = await googleAutocomplete('1600 Amphitheatre Pkwy, Mountain View, CA', null, newToken());
   return list.length;
+}
+
+/** Google's last refusal message (bad key, site not allowed, quota), or '' if the last call worked. */
+let lastGoogleError = '';
+export function googleProblem() {
+  return lastGoogleError;
 }
 
 /* ------------------------------- public: position & area ------------------------------- */
