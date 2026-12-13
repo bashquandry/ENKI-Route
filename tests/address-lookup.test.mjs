@@ -90,6 +90,22 @@ test('bad Google key / quota → not verified, never throws', async () => {
   L.setGoogleMapsKey('');
 });
 
+test('Google that never answers → stop times out as not verified (does not hang the queue)', async () => {
+  L.setGoogleMapsKey('AIzaTEST');
+  // A request that only ends when the app gives up on it (like a stalled phone connection)
+  const hang = (u, init) => new Promise((_, reject) => {
+    init.signal?.addEventListener('abort', () => reject(init.signal.reason));
+  });
+  responders = { photon: () => ({ body: { features: [] } }), nominatim: () => ({ body: [] }), googleapis: hang };
+  const problemBefore = L.googleProblem();
+  const started = Date.now();
+  const r = await L.lookupAddress('8331 N Sage Vista', ctx);
+  assert.deepEqual(r, { verified: false, reason: 'not-found' });
+  assert.ok(Date.now() - started < 9000, 'gave up within the time limit');
+  assert.equal(L.googleProblem(), problemBefore, 'a timeout is not reported as Google refusing the key');
+  L.setGoogleMapsKey('');
+});
+
 test('lookupAddresses returns one result per id, even when every service throws', async () => {
   responders = { photon: () => new Error('x'), nominatim: () => new Error('y') };
   const m = await L.lookupAddresses([{ id: 'a', rawAddress: '1 A St' }, { id: 'b', rawAddress: '2 B St' }, { id: 'c', rawAddress: '' }], ctx);
@@ -142,4 +158,34 @@ test('Settings Test counts any Google answer (the test address can come back as 
   responders = { 'places:autocomplete': () => ({ body: { suggestions: [{ placePrediction: { placeId: 'g', structuredFormat: { mainText: { text: 'Googleplex' } } } }] } }) };
   assert.equal(await L.testGoogleKey(), 1);
   L.setGoogleMapsKey('');
+});
+
+test('Route City center that cannot be found is asked once per batch, not once per stop', async () => {
+  let areaAsks = 0;
+  responders = {
+    photon: () => ({ body: { features: [] } }),
+    nominatim: (u) => { if (u.includes('limit=1')) areaAsks++; return { body: [] }; } // limit=1 = the area-center request
+  };
+  const items = [1, 2, 3, 4].map((i) => ({ id: `s${i}`, rawAddress: `${i}00 N Elm St` }));
+  await L.lookupAddresses(items, { areaLabel: 'Sampleville, AZ', near: null });
+  assert.equal(areaAsks, 1);
+});
+
+test('GPS town lookup waits in the same 1-per-second Nominatim line as address lookups', async () => {
+  const times = [];
+  responders = { nominatim: (u) => { times.push(Date.now()); return { body: u.includes('reverse') ? { address: { town: 'Prescott Valley', 'ISO3166-2-lvl4': 'US-AZ' } } : [] }; } };
+  const [area] = await Promise.all([L.detectArea(34.6, -112.3), L.areaCenter('Sampletown Two, AZ')]);
+  assert.equal(area, 'Prescott Valley, AZ');
+  assert.ok(times.length >= 2 && times[1] - times[0] >= 1000, `requests spaced ${times[1] - times[0]} ms apart`);
+});
+
+test('lookup range setting (miles): a match 30 miles away is kept at 40 miles, dropped at 20', async () => {
+  // ~48 km (30 miles) north of `near`
+  const far = { lat: near.lat + 0.4317, lon: near.lon };
+  responders = { photon: () => ({ body: { features: [photonFeature(far.lat, far.lon, { housenumber: '4242', street: 'Range Test Road' })] } }), nominatim: () => ({ body: [] }) };
+  L.setLookupRangeMiles(40);
+  assert.equal((await L.lookupAddress('4242 Range Test Rd', ctx)).verified, true);
+  L.setLookupRangeMiles(20);
+  assert.equal((await L.lookupAddress('4242 Range Test Rd', ctx)).verified, false);
+  L.setLookupRangeMiles(40);
 });

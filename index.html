@@ -113,8 +113,8 @@
               <input id="gallery-pick-input" type="file" accept="image/*" multiple hidden />
             </label>
           </div>
-          <div id="scan-status" class="scan-status" style="display:none;"></div>
-          <div id="ocr-review-box" style="display:none; flex-direction:column; gap:8px;">
+          <div id="scan-status" class="scan-status" hidden></div>
+          <div id="ocr-review-box" class="ocr-review-box" hidden>
             <div class="panel-header-row">
               <span class="section-label">Confirm Scanned Stops</span>
               <button id="ocr-cancel-btn" class="text-action-btn" type="button">Cancel</button>
@@ -158,7 +158,7 @@
       <div class="card-panel">
         <div class="panel-header-row">
           <h2 class="section-label">Route & Shift Controls</h2>
-          <span id="opt-status-label" style="font-size:0.78rem; color:var(--enki-teal); font-weight:600;"></span>
+          <span id="opt-status-label" class="opt-status"></span>
         </div>
 
         <div class="actions-two-col">
@@ -166,19 +166,17 @@
           <button id="clear-all-btn" class="btn btn-danger-outline" type="button">Reset Shift</button>
         </div>
 
-        <div class="actions-two-col" style="padding-top:8px; border-top:1px solid var(--divider);">
+        <div class="actions-two-col divided">
           <button id="optimize-route-btn" class="btn btn-primary" type="button">Optimize Route</button>
           <button id="batch-first10-btn" class="btn btn-maps-batch" type="button">Batch First 10 ↗</button>
         </div>
-
-        <button id="restore-order-btn" class="btn" style="display:none; width:100%;" type="button">↩ Restore Previous Stop Order</button>
       </div>
 
       <!-- 3. Drag-and-Drop Stop List -->
       <div class="card-panel">
         <div class="panel-header-row">
           <h2 id="stops-list-heading" class="section-label">Stops (0)</h2>
-          <span style="font-size:0.75rem; color:var(--text-muted);">Drag ⋮⋮ to reorder</span>
+          <span class="panel-hint">Drag ⋮⋮ to reorder</span>
         </div>
         <div id="stops-pkg-summary" class="stops-pkg-summary"></div>
         <div id="stops-list" class="stops-list"></div>
@@ -190,8 +188,7 @@
          ===================================== -->
     <section id="view-map" class="view map-view">
       <div class="map-toolbar">
-        <span id="map-summary-text" style="font-size:0.86rem; font-weight:700; color:var(--text-secondary);">Route Preview</span>
-        <button id="map-locate-all-btn" class="btn" style="height:36px; padding:0 12px; font-size:0.82rem;" type="button">Load Map Pins</button>
+        <span id="map-summary-text" class="map-summary">Route Preview</span>
       </div>
       <div id="route-map"></div>
     </section>
@@ -200,11 +197,11 @@
          VIEW 4: SHIFT LOG
          ===================================== -->
     <section id="view-log" class="view log-view">
-      <div class="panel-header-row" style="padding: 2px 4px;">
+      <div class="panel-header-row inset">
         <h2 class="section-label">Saved Shift Logs</h2>
-        <span id="log-count-label" style="font-size:0.78rem; color:var(--text-muted);">0 shifts</span>
+        <span id="log-count-label" class="panel-hint">0 shifts</span>
       </div>
-      <div id="shift-logs-list" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <div id="shift-logs-list" class="log-list"></div>
     </section>
   </main>
 
@@ -247,10 +244,9 @@
     </button>
   </nav>
 
-  <!-- Toast with Undo -->
+  <!-- Toast (short messages) -->
   <div id="toast-bar" class="toast-bar">
     <span id="toast-text">Delivered</span>
-    <button id="toast-undo-btn" class="toast-undo-btn" type="button">Undo</button>
   </div>
 
   <!-- Edit / Verify-Add Stop Modal -->
@@ -271,7 +267,7 @@
 
       <div class="field-group">
         <label class="field-label">Car Location</label>
-        <div id="edit-zone-row" class="hud-zone-selector" style="margin-top:0; padding-top:0; border:none;">
+        <div id="edit-zone-row" class="hud-zone-selector plain">
           <button class="zone-chip" data-edit-zone="" type="button">None</button>
           <button class="zone-chip" data-edit-zone="FRONT" type="button">FRONT</button>
           <button class="zone-chip" data-edit-zone="BACK L" type="button">BACK L</button>
@@ -279,11 +275,11 @@
           <button class="zone-chip" data-edit-zone="BACK" type="button">BACK</button>
           <button class="zone-chip" data-edit-zone="TRUNK" type="button">TRUNK</button>
         </div>
-        <div id="edit-pkg-zone-list" class="pkg-zone-list" style="display:none;"></div>
+        <div id="edit-pkg-zone-list" class="pkg-zone-list" hidden></div>
       </div>
 
       <div class="pkg-stepper-row">
-        <span class="field-label" style="color:var(--text-secondary);">Packages at Stop</span>
+        <span class="field-label tone-secondary">Packages at Stop</span>
         <div class="pkg-stepper-controls">
           <button id="pkg-dec-btn" class="stepper-btn" type="button">−</button>
           <span id="pkg-count-val" class="stepper-val">1</span>
@@ -296,9 +292,9 @@
         <input id="edit-note-input" class="text-input" type="text" placeholder="Optional gate code or porch note" />
       </div>
 
-      <div style="display:flex; gap:8px; margin-top:4px;">
+      <div class="modal-footer row">
         <button id="edit-delete-btn" class="btn btn-danger-outline" type="button">Delete</button>
-        <button id="edit-save-btn" class="btn btn-primary" style="flex:1;" type="button">Save</button>
+        <button id="edit-save-btn" class="btn btn-primary grow" type="button">Save</button>
       </div>
     </div>
   </div>
@@ -309,8 +305,8 @@
       <div class="modal-header">
         <h3>Address Already in Route</h3>
       </div>
-      <p id="duplicate-modal-desc" style="margin:0; font-size:0.95rem; color:var(--text-secondary); line-height:1.45;"></p>
-      <div style="display:flex; flex-direction:column; gap:8px; margin-top:4px;">
+      <p id="duplicate-modal-desc" class="modal-desc"></p>
+      <div class="modal-footer column">
         <button id="dup-yes-btn" class="btn btn-primary" type="button">Yes — Multiple Packages (+1)</button>
         <button id="dup-no-btn" class="btn" type="button">No — Do Not Add Extra Stop</button>
       </div>
@@ -323,8 +319,8 @@
       <div class="modal-header">
         <h3 id="confirm-modal-title">Confirm</h3>
       </div>
-      <p id="confirm-modal-desc" style="margin:0; font-size:0.94rem; color:var(--text-secondary); line-height:1.45;"></p>
-      <div class="actions-two-col" style="margin-top:4px;">
+      <p id="confirm-modal-desc" class="modal-desc"></p>
+      <div class="actions-two-col modal-footer">
         <button id="confirm-cancel-btn" class="btn" type="button">Cancel</button>
         <button id="confirm-ok-btn" class="btn btn-primary" type="button">Confirm</button>
       </div>
@@ -386,7 +382,7 @@
           </label>
 
           <label class="clean-toggle settings-row-box">
-            <span>Tighten Route <small style="display:block; font-weight:500; opacity:0.75;">Extra pass that moves stops to better spots</small></span>
+            <span>Tighten Route <small class="toggle-hint">Extra pass that moves stops to better spots</small></span>
             <input id="opt-tighten-toggle" type="checkbox" />
           </label>
 
@@ -396,6 +392,12 @@
               <option value="gps">Current GPS Location</option>
               <option value="first">First Stop in List</option>
             </select>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="lookup-range-input">Address Search Range (miles)</label>
+            <input id="lookup-range-input" class="text-input" type="number" inputmode="numeric" min="1" max="200" step="1" />
+            <p class="helper-hint field-hint">An address found farther than this from you (or from the Route City) counts as the wrong town.</p>
           </div>
 
           <div class="field-group">
@@ -412,29 +414,18 @@
           <span class="section-label">Tools & Device</span>
 
           <label class="clean-toggle settings-row-box">
-            <span>Auto-start Google navigation <small style="display:block; font-weight:500; opacity:0.75;">Skips the map preview and starts turn-by-turn right away (Android)</small></span>
+            <span>Auto-start Google navigation <small class="toggle-hint">Skips the map preview and starts turn-by-turn right away (Android)</small></span>
             <input id="direct-intent-toggle" type="checkbox" />
           </label>
 
-          <div class="field-group">
-            <label class="field-label" for="google-maps-key-input">Google Maps API Key (address check &amp; suggestions)</label>
-            <div class="key-row">
-              <input id="google-maps-key-input" class="text-input key-input" type="text" placeholder="AIza... (optional)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" />
-              <button id="google-key-test-btn" class="btn" type="button">Test</button>
-            </div>
-            <p id="google-key-status" class="helper-hint" style="margin:4px 0 0;">Addresses are checked free first; Google is only asked when the free lookup can't confirm one. Needs Places API (New) enabled on the key.</p>
-          </div>
+          <!-- API key status (only for keys that are set); the keys themselves are on the Advanced screen -->
+          <div id="key-status-list" class="key-status-list" hidden></div>
 
-          <div class="field-group">
-            <label class="field-label" for="gemini-key-input">Gemini API Key (Optional AI Scan)</label>
-            <input id="gemini-key-input" class="text-input key-input" type="text" placeholder="AIza... (optional)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" />
-          </div>
+          <button id="load-demo-btn" class="btn full-width" type="button">Load Demo Stops</button>
 
-          <button id="load-demo-btn" class="btn" style="width:100%;" type="button">Load Demo Stops</button>
-
-          <div id="phone-qr-section" class="settings-qr-card">
-            <div style="font-size:0.78rem; font-weight:700; color:var(--text-secondary); margin-bottom:6px;">Open on Android Phone</div>
-            <div id="phone-qr-body" style="font-size:0.76rem; color:var(--text-muted);"></div>
+          <div class="settings-qr-card">
+            <div class="settings-qr-title">Open on Android Phone</div>
+            <div id="phone-qr-body" class="settings-qr-body"></div>
           </div>
         </div>
 
@@ -447,14 +438,49 @@
           </div>
           <input id="restore-file-input" type="file" accept=".json,application/json" hidden />
           <div id="backup-status" class="backup-status">No backup yet</div>
-          <p class="helper-hint" style="margin:0;">Back Up downloads your route, shift history and settings as one file (your Gemini and Google keys are not included). Restore loads that file back.</p>
+          <p class="helper-hint">Back Up downloads your route, shift history and settings as one file (your Gemini and Google keys are not included). Restore loads that file back.</p>
 
           <div id="settings-version" class="app-version settings-version"></div>
+        </div>
+
+        <button id="open-advanced-btn" class="text-action-btn advanced-link" type="button">Advanced ›</button>
+      </div>
+
+      <div class="settings-floating-footer">
+        <button id="settings-save-btn" class="btn btn-primary full-width" type="button">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Advanced: API keys (opened from the bottom of Settings) -->
+  <div id="advanced-modal" class="modal-backdrop">
+    <div class="modal-box settings-shell">
+      <div class="settings-top-bar">
+        <h3>Advanced</h3>
+        <button id="advanced-close-btn" class="icon-btn" type="button">✕</button>
+      </div>
+
+      <div class="settings-scroll-body">
+        <div class="settings-section">
+          <span class="section-label">API Keys</span>
+
+          <div class="field-group">
+            <label class="field-label" for="google-maps-key-input">Google Maps API Key (address check &amp; suggestions)</label>
+            <input id="google-maps-key-input" class="text-input key-input" type="text" placeholder="AIza... (optional)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" />
+            <p class="helper-hint field-hint">Addresses are checked free first; Google is only asked when the free lookup can't confirm one. Needs Places API (New) enabled on the key.</p>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="gemini-key-input">Gemini API Key (AI label scan)</label>
+            <input id="gemini-key-input" class="text-input key-input" type="text" placeholder="AIza... (optional)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" />
+          </div>
+
+          <p class="helper-hint">Keys stay on this phone and are never put in backup files. Each key is checked when you save it and every time the app opens; the result shows in Settings.</p>
         </div>
       </div>
 
       <div class="settings-floating-footer">
-        <button id="settings-save-btn" class="btn btn-primary" style="width:100%;" type="button">Save Settings</button>
+        <button id="advanced-save-btn" class="btn btn-primary full-width" type="button">Save Keys</button>
       </div>
     </div>
   </div>

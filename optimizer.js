@@ -7,37 +7,10 @@
 //
 // Public interface:
 //   optimizeRemainingStops(stops, settings) → { reorderedStops, locatedCount, unlocatedCount, estimatedDriveMinutes }
-//   haversineKm(lat1, lon1, lat2, lon2)
 // ---------------------------------------------------------------------------------------------
 
 import { parseDisplayAddress, streetGroupKey } from './address-utils.js';
-
-/**
- * Fetch wrapper with a strict AbortController timeout so stalled mobile packets can never hang the queue.
- */
-async function fetchWithTimeout(url, options = {}, timeoutMs = 3200) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: ctrl.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/**
- * Haversine distance in kilometers.
- */
-export function haversineKm(lat1, lon1, lat2, lon2) {
-  const R = 6371;
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
+import { haversineKm, fetchWithTimeout } from './common.js';
 
 /**
  * Fetch road-network duration matrix (seconds) from OSRM public table API (with 6s timeout),
@@ -60,7 +33,7 @@ async function buildTravelCostMatrix(points) {
             row.map((val, j) =>
               typeof val === 'number' && val >= 0
                 ? val
-                : (haversineKm(points[i].lat, points[i].lon, points[j].lat, points[j].lon) * 1.35 / 40) * 3600
+                : fallbackSeconds(points[i], points[j])
             )
           );
         }
@@ -70,15 +43,8 @@ async function buildTravelCostMatrix(points) {
     }
   }
 
-  const matrix = Array.from({ length: n }, () => new Array(n).fill(0));
-  for (let i = 0; i < n; i++) {
-    for (let j = 0; j < n; j++) {
-      if (i === j) continue;
-      const km = haversineKm(points[i].lat, points[i].lon, points[j].lat, points[j].lon) * 1.35;
-      matrix[i][j] = (km / 40) * 3600;
-    }
-  }
-  return matrix;
+  // Offline / OSRM unavailable: straight-line distance × road factor at average speed
+  return points.map((p, i) => points.map((q, j) => (i === j ? 0 : fallbackSeconds(p, q))));
 }
 
 /* ==========================================
@@ -96,11 +62,6 @@ const SEARCH_TIME_BUDGET_MS = 2500;
 
 function fallbackSeconds(a, b) {
   return ((haversineKm(a.lat, a.lon, b.lat, b.lon) * ROAD_FACTOR) / DEFAULT_SPEED_KMH) * 3600;
-}
-
-/** True when a stop's pin is only "somewhere on the street", not the house itself. */
-function isStreetOnlyPin(stop) {
-  return stop.geoPrecision === 'street';
 }
 
 /** Order points along the direction they mostly spread in (works for straight and gently curving streets). */
@@ -171,7 +132,7 @@ function splitIntoRuns(ordered, runs, isApproximate) {
   if (current.length) runs.push(current);
 }
 
-function makeRun(entries, isApproximate = isStreetOnlyPin) {
+function makeRun(entries, isApproximate = () => false) {
   const stops = entries.map((e) => e.stop);
   const points = planningPoints(stops, entries.map((e) => e.houseNum), isApproximate);
   return { stops, points, first: stops[0], last: stops[stops.length - 1] };
@@ -215,8 +176,8 @@ export function buildStreetRuns(locatedStops, { groupStreets = true } = {}) {
     return [...out.values()];
   };
 
-  // Stops saved before pins were graded have no geoPrecision. If different houses on one
-  // street share the exact same pin, the geocoder only found the street: treat them that way.
+  // If different houses on one street share the exact same pin, that pin is only "somewhere on the
+  // street": place those stops by house number between their neighbours instead.
   const stacked = new Set();
   for (const entries of byKey.values()) {
     const housesAt = new Map();
@@ -229,7 +190,7 @@ export function buildStreetRuns(locatedStops, { groupStreets = true } = {}) {
       if (new Set(group.map((e) => e.houseNum)).size > 1) group.forEach((e) => stacked.add(e.stop));
     }
   }
-  const isApproximate = (stop) => isStreetOnlyPin(stop) || stacked.has(stop);
+  const isApproximate = (stop) => stacked.has(stop);
 
   const runs = [];
   for (const entries of byKey.values()) {
@@ -414,7 +375,7 @@ export async function optimizeRemainingStops(
       loc = null;
     }
     if (!loc || typeof loc.lat !== 'number' || typeof loc.lon !== 'number') return false;
-    standIns.push({ ref: stop, rawAddress: stop.rawAddress, lat: loc.lat, lon: loc.lon, geoPrecision: 'house' });
+    standIns.push({ ref: stop, rawAddress: stop.rawAddress, lat: loc.lat, lon: loc.lon });
     return true;
   });
   const unlocatedCount = pendingStops.length - standIns.length;

@@ -34,7 +34,13 @@ a factory reset, or cleared Chrome data. Each person who uses the app gets their
    the user ID goes in its own key (e.g. `routehud_sync_id_v1`).
 6. Bump CACHE_NAME and test on a deploy preview.
 
-## Verify addresses as they're entered (with "Did you mean…?" suggestions) — DONE in v1.24 (Census first, then Google Places API New with a key from Settings)
+## Verify addresses as they're entered (with "Did you mean…?" suggestions) — DONE in v1.24
+
+**As built (v1.24–v1.27):** Photon → Nominatim → Google Places API (New) with the driver's key
+from Settings. US Census was dropped (it only returns range estimates). A stop is verified only
+when the same house number on the same street comes back; otherwise it is marked ⚠ Not verified
+and can be fixed, picked from Google suggestions, or placed on the map. See README "Address check"
+and AGENTS.md "Module boundaries". The proposal below is kept for history.
 
 **Goal:** When a stop is added (especially by voice), check that it's a real address. If it isn't,
 suggest the likely correct address using the driver's area/GPS.

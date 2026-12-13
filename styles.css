@@ -482,7 +482,7 @@ svg.icon {
   display: flex;
   gap: 6px;
   margin-top: 10px;
-  padding-top: 10px;
+  padding-top: 14px;
   border-top: 1px solid var(--divider);
   overflow-x: auto;
 }
@@ -500,6 +500,7 @@ svg.icon {
   letter-spacing: 0.02em;
   cursor: pointer;
   white-space: nowrap;
+  position: relative;
 }
 
 .zone-chip.selected {
@@ -813,7 +814,7 @@ svg.icon {
 
 .segmented-tabs {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   background: var(--surface-input);
   padding: 3px;
   border-radius: 0;
@@ -821,7 +822,7 @@ svg.icon {
 }
 
 .seg-tab {
-  height: 38px;
+  height: 52px;
   border-radius: 0;
   border: none;
   background: transparent;
@@ -829,6 +830,11 @@ svg.icon {
   font-weight: 700;
   font-size: 0.88rem;
   cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
 }
 
 .seg-tab.active {
@@ -1233,11 +1239,6 @@ svg.icon {
   transform: scale(1.16);
 }
 
-.map-pin-icon.approx {
-  border-style: dashed;
-  border-color: #fbbf24;
-}
-
 .map-pin-icon.done {
   background: #10b981;
   color: #042117;
@@ -1590,19 +1591,9 @@ svg.icon {
   display: flex;
 }
 
-.toast-undo-btn {
-  background: var(--enki-teal);
-  color: var(--enki-teal-fg);
-  border: none;
-  border-radius: 0;
-  padding: 6px 12px;
-  font-weight: 800;
-  font-size: 0.8rem;
-  cursor: pointer;
-}
-
 /* Per-package car zones (edit modal, shown when a stop has 2+ packages) */
 .pkg-zone-list {
+  display: flex;
   flex-direction: column;
   gap: 6px;
   max-height: 40vh;
@@ -1645,10 +1636,6 @@ svg.icon {
 }
 
 /* Package count on a zone chip (only when 2+ packages share that zone) */
-.zone-chip {
-  position: relative;
-}
-
 .zone-chip-count {
   position: absolute;
   top: -6px;
@@ -1663,10 +1650,6 @@ svg.icon {
   font-weight: 800;
   line-height: 18px;
   text-align: center;
-}
-
-.hud-zone-selector {
-  padding-top: 14px;
 }
 
 /* App version label (start screen + Settings) */
@@ -1740,19 +1723,6 @@ svg.icon {
 }
 
 /* Icon tabs (Voice · Manual · Scan · Manifest) */
-.segmented-tabs {
-  grid-template-columns: repeat(4, 1fr);
-}
-
-.seg-tab {
-  height: 52px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-}
-
 .seg-tab .icon {
   width: 20px;
   height: 20px;
@@ -1784,7 +1754,6 @@ svg.icon {
   color: var(--text-secondary);
 }
 .addr-check-status.ok { color: var(--done-green); }
-.addr-check-status.warn { color: var(--zone-amber); }
 
 .addr-suggest-list {
   display: flex;
@@ -1832,26 +1801,21 @@ svg.icon {
   padding: 0;
   cursor: pointer;
 }
-.hud-pill-warn {
-  border: 1px solid #ef4444;
-  color: #ef4444;
-  background: transparent;
-  cursor: pointer;
-  font: inherit;
-  font-weight: 800;
-}
 .key-row { display: flex; gap: 8px; }
 .key-row .text-input { flex: 1; }
 
-.undeliver-btn {
-  border: 1px solid var(--done-green);
-  background: transparent;
+/* Drive view showing a delivered stop: big Undeliver button and a "✓ Delivered" label */
+.btn-undeliver {
+  background: var(--zone-amber);
+  color: var(--zone-amber-fg);
+}
+.hud-label-delivered {
   color: var(--done-green);
-  font-weight: 800;
-  font-size: 0.72rem;
-  padding: 6px 8px;
-  cursor: pointer;
-  white-space: nowrap;
+}
+
+/* The hidden attribute always wins, even over classes that set display (e.g. .btn) */
+[hidden] {
+  display: none !important;
 }
 
 /* Not verified stops: light red row */
@@ -1889,4 +1853,216 @@ svg.icon {
   -webkit-text-security: disc;
   text-security: disc;
   font-family: monospace;
+}
+
+/* ==========================================
+   SHARED CLASSES (were inline styles)
+   ========================================== */
+
+/* Text tones: use these instead of a color in a style="" attribute */
+.tone-teal { color: var(--enki-teal); }
+.tone-green { color: var(--done-green); }
+.tone-amber { color: var(--zone-amber); }
+.tone-violet { color: var(--pkg-violet); }
+.tone-danger { color: var(--danger); }
+.tone-secondary { color: var(--text-secondary); }
+
+/* Layout helpers */
+.full-width { width: 100%; }
+.grow { flex: 1; }
+.row { display: flex; gap: 8px; }
+.column { display: flex; flex-direction: column; gap: 8px; }
+
+/* Small grey note at the right of a panel header ("Drag ⋮⋮ to reorder", "3 shifts") */
+.panel-hint {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+.panel-header-row.inset { padding: 2px 4px; }
+.actions-two-col.divided {
+  padding-top: 8px;
+  border-top: 1px solid var(--divider);
+}
+.opt-status {
+  font-size: 0.78rem;
+  color: var(--enki-teal);
+  font-weight: 600;
+}
+.list-empty {
+  text-align: center;
+  padding: 12px 0;
+}
+
+/* Car-zone summary text ("FRONT · TRUNK ×2") in lists */
+.zone-text {
+  color: var(--zone-amber);
+  font-weight: 700;
+}
+
+/* Drive: the Up Next card when there is no next stop */
+.hud-next-empty {
+  color: var(--text-muted);
+  font-size: 1.08rem;
+  font-weight: 600;
+}
+
+/* Popups */
+.modal-desc {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  white-space: pre-line;
+}
+.modal-footer { margin-top: 4px; }
+.hud-zone-selector.plain {
+  margin-top: 0;
+  padding-top: 0;
+  border: none;
+}
+
+/* Settings */
+.toggle-hint {
+  display: block;
+  font-weight: 500;
+  opacity: 0.75;
+}
+.field-hint { margin-top: 4px; }
+.settings-qr-title {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+.settings-qr-body {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+.qr-img {
+  display: block;
+  width: 148px;
+  height: 148px;
+  margin: 4px auto;
+  padding: 4px;
+  background: #fff;
+}
+.qr-url {
+  margin-top: 4px;
+  word-break: break-all;
+  font-size: 0.75rem;
+}
+.key-status-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.key-status-name { color: var(--text-secondary); }
+.key-status-ok { color: var(--done-green); }
+.key-status-bad { color: var(--danger); }
+.key-status-checking,
+.key-status-unknown { color: var(--text-muted); }
+.advanced-link {
+  align-self: flex-start;
+  margin: 4px 0 8px;
+}
+
+/* Preview map: toolbar text and pin popups */
+.map-summary {
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+.map-pop-title {
+  font-weight: 800;
+  font-size: 0.98rem;
+  margin-bottom: 4px;
+}
+.map-pop-meta {
+  font-size: 0.78rem;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.map-pop-item + .map-pop-item {
+  border-top: 1px solid rgba(127, 127, 127, 0.35);
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.map-pop-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.map-pop-btn {
+  padding: 6px 10px;
+  border: none;
+  border-radius: 0;
+  font-weight: 800;
+  cursor: pointer;
+}
+.map-pop-btn.primary {
+  background: var(--enki-teal);
+  color: var(--enki-teal-fg);
+}
+.map-pop-btn.maps {
+  background: var(--maps-blue);
+  color: var(--maps-blue-fg);
+}
+
+/* Shift Log */
+.log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.log-empty {
+  text-align: center;
+  padding: 26px 18px;
+}
+.log-empty-title {
+  font-weight: 800;
+  font-size: 1.05rem;
+}
+.log-empty .helper-hint { margin-top: 4px; }
+.log-card-actions {
+  display: flex;
+  gap: 6px;
+}
+.log-shift-start {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  padding: 2px 4px;
+}
+.log-stop-main {
+  min-width: 0;
+  flex: 1;
+}
+.log-stop-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.log-stop-mark { margin-right: 5px; }
+.log-stop-sub {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 2px;
+  padding-left: 16px;
+}
+.log-stop-sub .zone-text { font-size: 0.72rem; }
+.log-stop-side {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Scan (turned off): review list of scanned addresses */
+.ocr-review-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }

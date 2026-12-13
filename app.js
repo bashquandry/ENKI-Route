@@ -19,7 +19,8 @@ import {
 import {
   scanPhotosForAddresses,
   VoiceStopLoader,
-  playFeedbackTone
+  playFeedbackTone,
+  testGeminiKey
 } from './scanner.js';
 
 // Route optimization module: stops + settings in, ordered stops out. No lookups inside.
@@ -36,6 +37,8 @@ import {
   addressIdentity,
   testGoogleKey,
   googleProblem,
+  setLookupRangeMiles,
+  areaHint,
   getCurrentGPSPosition,
   detectArea
 } from './address-lookup.js';
@@ -57,13 +60,14 @@ const CARRIER_COLORS = {
   'Courier': '#94a3b8'
 };
 
+// Demo stops come already verified (source 'demo'), so their pins never depend on a live lookup.
 const SAMPLE_STOPS = [
-  { rawAddress: '8120 E Florentine Rd', zone: 'FRONT', pkgZones: ['FRONT', 'TRUNK'], note: 'Porch pillar', packages: 2, lat: 34.5994, lon: -112.3156, geocodedQuery: '8120 E Florentine Rd, Prescott Valley, AZ 86314' },
-  { rawAddress: '8183 E Florentine Rd', zone: 'FRONT', note: '', packages: 1, lat: 34.5991, lon: -112.3141, geocodedQuery: '8183 E Florentine Rd, Prescott Valley, AZ 86314' },
-  { rawAddress: '7501 E Civic Cir', zone: 'BACK L', note: 'Shelf #2410', packages: 1, lat: 34.6024, lon: -112.3278, geocodedQuery: '7501 E Civic Cir, Prescott Valley, AZ 86314' },
-  { rawAddress: '3264 N Glassford Hill Rd, Ste B', zone: 'BACK R', note: 'Side entrance', packages: 3, lat: 34.6038, lon: -112.3335, geocodedQuery: '3264 N Glassford Hill Rd, Prescott Valley, AZ 86314' },
-  { rawAddress: '7840 E Lakeshore Dr', zone: 'TRUNK', note: 'Heavy box', packages: 1, lat: 34.5960, lon: -112.3214, geocodedQuery: '7840 E Lakeshore Dr, Prescott Valley, AZ 86314' },
-  { rawAddress: '3787 N Robert Rd', zone: 'TRUNK', note: '', packages: 1, lat: 34.6098, lon: -112.3159, geocodedQuery: '3787 N Robert Rd, Prescott Valley, AZ 86314' }
+  { rawAddress: '8120 E Florentine Rd', zone: 'FRONT', pkgZones: ['FRONT', 'TRUNK'], note: 'Porch pillar', packages: 2, lat: 34.5994, lon: -112.3156, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '8183 E Florentine Rd', zone: 'FRONT', note: '', packages: 1, lat: 34.5991, lon: -112.3141, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '7501 E Civic Cir', zone: 'BACK L', note: 'Shelf #2410', packages: 1, lat: 34.6024, lon: -112.3278, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '3264 N Glassford Hill Rd, Ste B', zone: 'BACK R', note: 'Side entrance', packages: 3, lat: 34.6038, lon: -112.3335, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '7840 E Lakeshore Dr', zone: 'TRUNK', note: 'Heavy box', packages: 1, lat: 34.5960, lon: -112.3214, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '3787 N Robert Rd', zone: 'TRUNK', note: '', packages: 1, lat: 34.6098, lon: -112.3159, addrCheck: 'ok', addrSource: 'demo' }
 ];
 
 const SUN_SVG = `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>`;
@@ -78,34 +82,74 @@ const MOON_SVG = `<svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0
 const BOX_SVG = `<svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>`;
 const GRIP_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="5" cy="3.5" r="1.3"/><circle cx="11" cy="3.5" r="1.3"/><circle cx="5" cy="8" r="1.3"/><circle cx="11" cy="8" r="1.3"/><circle cx="5" cy="12.5" r="1.3"/><circle cx="11" cy="12.5" r="1.3"/></svg>`;
 
-// App State
+/* ==========================================
+   SETTINGS — every setting in one table: its default, which saved values are accepted, and the
+   form field that edits it (on the Settings screen, or the Advanced screen for API keys).
+   Loading, saving, both screens and backups all read this table: a new setting is one line
+   here plus its field in index.html.
+   ========================================== */
+const isBool = (v) => typeof v === 'boolean';
+const isString = (v) => typeof v === 'string';
+const SETTINGS = [
+  { key: 'theme', def: 'night', ok: (v) => v === 'day' || v === 'night' }, // the header's sun/moon button
+  { key: 'navApp', def: 'google', ok: (v) => v === 'google' || v === 'waze', field: 'nav-app-select' },
+  { key: 'carrier', def: 'UPS', ok: isString, field: 'carrier-select' },
+  { key: 'confirmWhenAdding', def: true, ok: isBool, field: 'confirm-add-toggle' },
+  { key: 'optLockClosestFirst', def: true, ok: isBool, field: 'opt-closest-first-toggle' },
+  { key: 'optGroupStreets', def: true, ok: isBool, field: 'opt-group-streets-toggle' },
+  { key: 'optTighten', def: true, ok: isBool, field: 'opt-tighten-toggle' },
+  { key: 'optStartFrom', def: 'gps', ok: (v) => v === 'gps' || v === 'first', field: 'opt-start-select' },
+  { key: 'optRoundTrip', def: false, ok: isBool, field: 'opt-end-select', toField: (v) => (v ? 'loop' : 'open'), fromField: (v) => v === 'loop' },
+  { key: 'useDirectIntent', def: false, ok: isBool, field: 'direct-intent-toggle' },
+  { key: 'lookupRangeMiles', def: 40, ok: (v) => Number.isFinite(v) && v >= 1 && v <= 200, field: 'lookup-range-input', fromField: (v) => Math.round(Number(v)) },
+  // API keys: on the Advanced screen; stay on the phone, never in backup files
+  { key: 'googleMapsKey', def: '', ok: isString, field: 'google-maps-key-input', screen: 'advanced', secret: true, fromField: (v) => v.trim() },
+  { key: 'geminiApiKey', def: '', ok: isString, field: 'gemini-key-input', screen: 'advanced', secret: true, fromField: (v) => v.trim() }
+];
+
+/** Put the saved settings into one screen's fields ('settings' or 'advanced'). */
+function fillSettingsForm(screen) {
+  for (const s of SETTINGS) {
+    if (!s.field || (s.screen || 'settings') !== screen) continue;
+    const el = document.getElementById(s.field);
+    if (!el) continue;
+    const v = s.toField ? s.toField(state[s.key]) : state[s.key];
+    if (el.type === 'checkbox') el.checked = Boolean(v);
+    else el.value = String(v ?? '');
+  }
+}
+
+/** Read one screen's fields into the settings. A value that isn't allowed keeps the old one. Returns the keys that changed. */
+function readSettingsForm(screen) {
+  const changed = [];
+  for (const s of SETTINGS) {
+    if (!s.field || (s.screen || 'settings') !== screen) continue;
+    const el = document.getElementById(s.field);
+    if (!el) continue;
+    const raw = el.type === 'checkbox' ? el.checked : el.value;
+    const v = s.fromField ? s.fromField(raw) : raw;
+    if (!s.ok(v) || v === state[s.key]) continue;
+    state[s.key] = v;
+    changed.push(s.key);
+  }
+  return changed;
+}
+
+// App State (settings come from the table above)
 const state = {
   stops: [],
   shiftLogs: [],
   shiftStartedAt: null,
   activeStopId: null,
-  previousOrderSnapshot: null,
   areaLabel: '',
   gpsCoords: null,
   returnHub: null, // { lat, lon, savedAt } when "Return here" is on
-  theme: 'night',
-  navApp: 'google',
-  carrier: 'UPS',
-  confirmWhenAdding: true,
-  optLockClosestFirst: true,
-  optGroupStreets: true,
-  optTighten: true,
-  optStartFrom: 'gps',
-  optRoundTrip: false,
-  useDirectIntent: false,
-  geminiApiKey: '',
-  googleMapsKey: '',
+  ...Object.fromEntries(SETTINGS.map((s) => [s.key, s.def])),
   currentView: 'drive'
 };
 
 let wakeLockSentinel = null;
-let undoSnapshot = null;
-let undoTimer = null;
+let toastTimer = null;
 
 // Edit / Verify-Add Modal State
 let modalMode = 'edit'; // 'edit' | 'confirm-add'
@@ -122,12 +166,16 @@ let lastSaveWarningAt = 0;
 let pendingOcrItems = [];
 let leafletMap = null;
 let leafletLayerGroup = null;
-let mapAutoPinInFlight = false;
+// Fit the map to the pins the next time it's drawn (when Preview opens), not on every redraw
+let fitMapOnNextDraw = true;
 let voiceLoaderInstance = null;
+// A delivered stop opened in the Drive view (from the Stops list or a map pin), so the driver can
+// Undeliver it with the big button and head straight back there. Cleared when leaving Drive.
+let viewingDeliveredId = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.27';
+const APP_VERSION = '1.28';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -204,18 +252,9 @@ function loadState() {
     if (saved.returnHub && typeof saved.returnHub.lat === 'number' && typeof saved.returnHub.lon === 'number') {
       state.returnHub = saved.returnHub;
     }
-    if (saved.theme === 'day' || saved.theme === 'night') state.theme = saved.theme;
-    if (saved.navApp === 'google' || saved.navApp === 'waze') state.navApp = saved.navApp;
-    if (typeof saved.carrier === 'string') state.carrier = saved.carrier;
-    if (typeof saved.confirmWhenAdding === 'boolean') state.confirmWhenAdding = saved.confirmWhenAdding;
-    if (typeof saved.optLockClosestFirst === 'boolean') state.optLockClosestFirst = saved.optLockClosestFirst;
-    if (typeof saved.optGroupStreets === 'boolean') state.optGroupStreets = saved.optGroupStreets;
-    if (typeof saved.optTighten === 'boolean') state.optTighten = saved.optTighten;
-    if (saved.optStartFrom === 'gps' || saved.optStartFrom === 'first') state.optStartFrom = saved.optStartFrom;
-    if (typeof saved.optRoundTrip === 'boolean') state.optRoundTrip = saved.optRoundTrip;
-    if (typeof saved.useDirectIntent === 'boolean') state.useDirectIntent = saved.useDirectIntent;
-    if (typeof saved.geminiApiKey === 'string') state.geminiApiKey = saved.geminiApiKey;
-    if (typeof saved.googleMapsKey === 'string') state.googleMapsKey = saved.googleMapsKey;
+    for (const setting of SETTINGS) {
+      if (setting.ok(saved[setting.key])) state[setting.key] = saved[setting.key];
+    }
   } catch {
     // ignore corrupt storage
   }
@@ -271,18 +310,7 @@ function saveState() {
         areaLabel: state.areaLabel,
         gpsCoords: state.gpsCoords,
         returnHub: state.returnHub,
-        theme: state.theme,
-        navApp: state.navApp,
-        carrier: state.carrier,
-        confirmWhenAdding: state.confirmWhenAdding,
-        optLockClosestFirst: state.optLockClosestFirst,
-        optGroupStreets: state.optGroupStreets,
-        optTighten: state.optTighten,
-        optStartFrom: state.optStartFrom,
-        optRoundTrip: state.optRoundTrip,
-        useDirectIntent: state.useDirectIntent,
-        geminiApiKey: state.geminiApiKey,
-        googleMapsKey: state.googleMapsKey
+        ...Object.fromEntries(SETTINGS.map((setting) => [setting.key, state[setting.key]]))
       })
     );
     setSaveWarning(null);
@@ -333,11 +361,11 @@ function renderCarrierBadge() {
   if (!pill || !textEl || !dotEl) return;
 
   if (!state.carrier || state.carrier === 'None') {
-    pill.style.display = 'none';
+    pill.hidden = true;
     return;
   }
 
-  pill.style.display = 'inline-flex';
+  pill.hidden = false;
   textEl.textContent = state.carrier;
   dotEl.style.background = CARRIER_COLORS[state.carrier] || 'var(--enki-teal)';
 }
@@ -398,7 +426,6 @@ function openConfirmDialog({ title, message, confirmLabel = 'Confirm', cancelLab
     descEl.textContent = message;
     okBtn.textContent = confirmLabel;
     cancelBtn.textContent = cancelLabel;
-    descEl.style.whiteSpace = 'pre-line';
     okBtn.className = danger ? 'btn btn-danger-outline' : 'btn btn-primary';
     modal.classList.add('open');
 
@@ -477,15 +504,7 @@ async function offerMergeDuplicateStops() {
     for (const dup of rest) {
       zones = zones.concat(getPkgZones(dup));
       if (dup.note && !note.includes(dup.note)) note = note ? `${note} · ${dup.note}` : dup.note;
-      if (typeof keep.lat !== 'number' && typeof dup.lat === 'number') {
-        keep.lat = dup.lat;
-        keep.lon = dup.lon;
-        keep.geocodedQuery = dup.geocodedQuery;
-        keep.geoPrecision = dup.geoPrecision;
-        keep.addrCheck = dup.addrCheck;
-        keep.addrSource = dup.addrSource;
-        keep.verifiedAddress = dup.verifiedAddress;
-      }
+      if (!locationOf(keep) && locationOf(dup)) copyLocation(dup, keep);
       removeIds.add(dup.id);
     }
     syncStopPackages(keep, zones);
@@ -533,7 +552,7 @@ function getActiveStopAndNext() {
 /* ==========================================
    LOOKUP ↔ STOPS
    The only place address-lookup results are written onto stops, and the only place the rest
-   of the app asks where a stop is. Stop fields: lat, lon, geoPrecision, addrCheck
+   of the app asks where a stop is. Stop fields: lat, lon, addrCheck
    ('ok' = verified, 'review' = not verified, missing = not checked yet), addrSource
    ('photon' | 'nominatim' | 'google' | 'manual'), verifiedAddress.
    ========================================== */
@@ -555,21 +574,27 @@ function lookupContext() {
   };
 }
 
+const LOCATION_FIELDS = ['lat', 'lon', 'addrCheck', 'addrSource', 'verifiedAddress'];
+
 function clearStopLocation(stop) {
-  delete stop.lat;
-  delete stop.lon;
-  delete stop.geoPrecision;
+  for (const f of LOCATION_FIELDS) delete stop[f];
+  delete stop.geoPrecision; // fields from older versions, cleared when a stop is checked again
   delete stop.geocodedQuery;
-  delete stop.addrCheck;
-  delete stop.addrSource;
-  delete stop.verifiedAddress;
+}
+
+/** Give `to` the location (and verified state) of `from`, e.g. when merging duplicate stops. */
+function copyLocation(from, to) {
+  clearStopLocation(to);
+  for (const f of LOCATION_FIELDS) {
+    if (from?.[f] !== undefined && from[f] !== null && from[f] !== '') to[f] = from[f];
+  }
 }
 
 function applyLookupResult(stop, result) {
   if (result?.verified) {
     stop.lat = result.lat;
     stop.lon = result.lon;
-    stop.geoPrecision = 'house';
+    delete stop.geoPrecision; // older field, no longer used
     stop.addrCheck = 'ok';
     stop.addrSource = result.source;
     if (result.matchedAddress) stop.verifiedAddress = result.matchedAddress;
@@ -586,13 +611,45 @@ function applyManualLocation(stop, lat, lon) {
   applyLookupResult(stop, { verified: true, lat, lon, matchedAddress: '', source: 'manual' });
 }
 
+// Locations the driver set by hand (Place on Map, a picked Google suggestion) or demo stops:
+// never replaced by an automatic re-check.
+const HAND_SET_SOURCES = new Set(['manual', 'google-pick', 'demo']);
+
 /**
  * Verify stops through the lookup module. Not-yet-checked stops are looked up; stops already
- * marked "not verified" only when `recheck` is set (e.g. a Google key was just added).
+ * marked "not verified" only when `recheck` is set (e.g. a Google key was just added); every
+ * stop except hand-set ones when `recheckAll` is set (the Route City changed).
+ *
+ * ONE CHECK AT A TIME: every caller (background, Optimize, the map button) goes through this
+ * queue, so the same stop is never looked up twice at once. A later caller waits for the
+ * earlier check to finish, then only looks up what is still unchecked.
+ * Resolves to the number of stops looked up (never rejects).
  */
-async function verifyStops(stops, { recheck = false, onProgress } = {}) {
+function verifyStops(stops, options = {}) {
+  const list = (stops || []).slice();
+  const run = verifyChain.then(async () => {
+    if (!state.areaLabel && state.gpsCoords?.lat) {
+      try {
+        const detected = await detectArea(state.gpsCoords.lat, state.gpsCoords.lon);
+        if (detected && !state.areaLabel) state.areaLabel = detected;
+      } catch {
+        // ignore: lookups still work without a Route City
+      }
+    }
+    return checkStopsNow(list, options);
+  });
+  const settled = run.catch(() => 0);
+  verifyChain = settled;
+  return settled;
+}
+
+/** The actual check. Only verifyStops' queue calls this. */
+async function checkStopsNow(stops, { recheck = false, recheckAll = false, onProgress } = {}) {
   const targets = (stops || []).filter(
-    (s) => s && !s.done && s.rawAddress && (s.addrCheck === undefined || (recheck && s.addrCheck === 'review'))
+    (s) => s && !s.done && s.rawAddress && state.stops.includes(s)
+      && (s.addrCheck === undefined
+        || (recheck && s.addrCheck === 'review')
+        || (recheckAll && !HAND_SET_SOURCES.has(s.addrSource)))
   );
   if (targets.length === 0) return 0;
   const asked = new Map(targets.map((s) => [s.id, s.rawAddress]));
@@ -649,27 +706,34 @@ function scheduleCheckRender() {
 }
 
 /** Verify in the background (after adding/editing stops, on start-up, after adding a key). */
-function scheduleBackgroundGeocode(targetStops, { recheck = false } = {}) {
-  const list = (targetStops || []).slice();
-  verifyChain = verifyChain
-    .then(async () => {
-      if (!state.areaLabel && state.gpsCoords?.lat) {
-        try {
-          const detected = await detectArea(state.gpsCoords.lat, state.gpsCoords.lon);
-          if (detected && !state.areaLabel) state.areaLabel = detected;
-        } catch {
-          // ignore
-        }
-      }
-      const n = await verifyStops(list, { recheck });
-      if (n > 0) {
-        saveState();
-        renderAll();
-        if (state.currentView === 'map') initOrUpdateMap();
-      }
-    })
-    .catch(() => {});
-  return verifyChain;
+function scheduleBackgroundGeocode(targetStops, { recheck = false, recheckAll = false } = {}) {
+  return verifyStops(targetStops, { recheck, recheckAll }).then((n) => {
+    if (n > 0) {
+      saveState();
+      renderAll();
+      if (state.currentView === 'map') initOrUpdateMap();
+    }
+    return n;
+  });
+}
+
+/**
+ * Set the Route City (typed in its box, or from the GPS button). When it really changes (the town
+ * or state the lookups use), every stop that isn't delivered is checked again, except stops placed
+ * by hand or picked from Google: a wrong city can make good-looking matches wrong too.
+ * Returns true when stops are being re-checked.
+ */
+function setRouteCity(label) {
+  const next = String(label || '').trim();
+  const changed = areaHint(next).toLowerCase() !== areaHint(state.areaLabel).toLowerCase();
+  state.areaLabel = next;
+  saveState();
+  renderAll();
+  if (!changed) return false;
+  const toCheck = state.stops.filter((s) => !s.done && !HAND_SET_SOURCES.has(s.addrSource));
+  if (toCheck.length === 0) return false;
+  scheduleBackgroundGeocode(toCheck, { recheckAll: true });
+  return true;
 }
 
 /**
@@ -719,15 +783,9 @@ async function addStopsWithDuplicateCheck(newItems) {
       note: item.note || '',
       packages: Math.max(1, parseInt(item.packages, 10) || 1),
       pkgZones: Array.isArray(item.pkgZones) ? item.pkgZones : undefined,
-      done: false,
-      lat: typeof item.lat === 'number' ? item.lat : undefined,
-      lon: typeof item.lon === 'number' ? item.lon : undefined,
-      geocodedQuery: item.geocodedQuery || undefined,
-      geoPrecision: item.geoPrecision || undefined,
-      addrCheck: item.addrCheck || undefined,
-      addrSource: item.addrSource || undefined,
-      verifiedAddress: item.verifiedAddress || undefined
+      done: false
     };
+    copyLocation(item, newStop); // a picked Google suggestion (or demo stop) arrives already verified
     syncStopPackages(newStop);
     state.stops.push(newStop);
     newlyCreatedStops.push(newStop);
@@ -780,22 +838,16 @@ function undoLastAdd() {
   return labels.length ? labels.join(', ') : null;
 }
 
-function showToast(message, onUndo = null) {
+function showToast(message) {
   const bar = document.getElementById('toast-bar');
   const txt = document.getElementById('toast-text');
-  const undoBtn = document.getElementById('toast-undo-btn');
-  if (!bar || !txt || !undoBtn) return;
+  if (!bar || !txt) return;
 
   txt.textContent = message;
-  undoSnapshot = onUndo;
-  undoBtn.style.display = onUndo ? 'inline-block' : 'none';
   bar.classList.add('visible');
 
-  clearTimeout(undoTimer);
-  undoTimer = setTimeout(() => {
-    bar.classList.remove('visible');
-    undoSnapshot = null;
-  }, 4800);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => bar.classList.remove('visible'), 4800);
 }
 
 /* ==========================================
@@ -831,19 +883,31 @@ function totalPackageCount(stops) {
  * Runs automatically when a new route starts; failures stay silent
  * (the target button next to City/ZIP is the manual fallback).
  */
+/**
+ * Read GPS (kept as the last known position) and, when asked, the Route City for that spot.
+ * Throws when GPS can't be read. `area` is '' when the town couldn't be worked out (e.g. offline).
+ */
+async function readGps({ timeoutMs, withArea = false } = {}) {
+  const pos = await getCurrentGPSPosition(timeoutMs);
+  state.gpsCoords = { lat: pos.lat, lon: pos.lon };
+  let area = '';
+  if (withArea) {
+    try {
+      area = await detectArea(pos.lat, pos.lon);
+    } catch {
+      // no town: the caller keeps the Route City it had
+    }
+  }
+  return { pos, area };
+}
+
 let autoLocateInFlight = false;
 async function autoDetectLocation() {
   if (autoLocateInFlight) return;
   autoLocateInFlight = true;
   try {
-    const pos = await getCurrentGPSPosition(6000);
-    state.gpsCoords = { lat: pos.lat, lon: pos.lon };
-    try {
-      const label = await detectArea(pos.lat, pos.lon);
-      if (label) state.areaLabel = label;
-    } catch {
-      // keep the previous area label if the lookup fails (e.g. offline)
-    }
+    const { area } = await readGps({ timeoutMs: 6000, withArea: true });
+    if (area) setRouteCity(area);
     saveState();
     renderAll();
     if (state.areaLabel) showToast(`Location updated: ${state.areaLabel}`);
@@ -874,6 +938,7 @@ function stopVoiceListening() {
 function switchView(viewName, loaderSubTab = null) {
   // Voice input only belongs on the Stops list: shut it off whenever we leave.
   if (viewName !== 'stops') stopVoiceListening();
+  if (viewName !== 'drive') viewingDeliveredId = null;
   state.currentView = viewName;
   document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
   document.getElementById(`view-${viewName}`)?.classList.add('active');
@@ -887,6 +952,7 @@ function switchView(viewName, loaderSubTab = null) {
   }
 
   if (viewName === 'map') {
+    fitMapOnNextDraw = true;
     setTimeout(() => {
       initOrUpdateMap();
     }, 60);
@@ -945,8 +1011,11 @@ function renderDriveHUD() {
     return;
   }
 
+  // A delivered stop the driver opened from the Stops list or the map (shown instead of `current`)
+  const viewing = viewedDeliveredStop();
+
   // Case 2: All Stops Delivered
-  if (!current) {
+  if (!current && !viewing) {
     container.innerHTML = `
       <div class="hud-empty-state">
         <h1 class="hud-empty-title">Route Complete</h1>
@@ -966,9 +1035,10 @@ function renderDriveHUD() {
     return;
   }
 
-  // Case 3: Active Stop HUD
-  const disp = parseDisplayAddress(current.rawAddress, state.areaLabel);
-  const overallStopNumber = doneCount + pendingIndex + 1;
+  // Case 3: Active Stop HUD (or a delivered stop opened for Undeliver)
+  const shown = viewing || current;
+  const disp = parseDisplayAddress(shown.rawAddress, state.areaLabel);
+  const overallStopNumber = viewing ? doneCount : doneCount + pendingIndex + 1;
   const pct = Math.round((doneCount / totalStops) * 100);
   const pendingBatchCount = Math.min(10, pendingTotal - pendingIndex);
 
@@ -978,11 +1048,23 @@ function renderDriveHUD() {
       <div class="hud-next-header">
         <span class="hud-next-eyebrow">Up Next</span>
       </div>
-      <div class="hud-next-address" style="color:var(--text-muted); font-size:1.08rem; font-weight:600;">Final stop on route</div>
+      <div class="hud-next-address hud-next-empty">Final stop on route</div>
     </div>
   `;
 
-  if (next) {
+  if (viewing) {
+    const cur = current ? parseDisplayAddress(current.rawAddress, state.areaLabel) : null;
+    nextCardHtml = `
+      <div class="hud-next-card">
+        <div class="hud-next-header">
+          <span class="hud-next-eyebrow">${cur ? 'Route continues at' : 'Up Next'}</span>
+        </div>
+        <div class="hud-next-address${cur ? '' : ' hud-next-empty'}">
+          ${cur ? `${escapeHtml(cur.houseNumber)} ${escapeHtml(cur.streetName)}${cur.unit ? ` · ${escapeHtml(cur.unit)}` : ''}` : 'Every other stop is delivered'}
+        </div>
+      </div>
+    `;
+  } else if (next) {
     const nextDisp = parseDisplayAddress(next.rawAddress, state.areaLabel);
     const sameSt = isSameStreet(current, next, state.areaLabel);
     const eyebrowText = sameSt ? 'Same Street — Next Stop' : 'Up Next';
@@ -1003,8 +1085,8 @@ function renderDriveHUD() {
   }
 
   const zones = CAR_ZONES;
-  const currentZoneCounts = new Map(zoneCounts(current).map((x) => [x.zone, x.count]));
-  const currentPkgCount = getPkgZones(current).length;
+  const currentZoneCounts = new Map(zoneCounts(shown).map((x) => [x.zone, x.count]));
+  const currentPkgCount = getPkgZones(shown).length;
   const isWaze = state.navApp === 'waze';
   const pendingPkgCount = totalPackageCount(getPendingStops());
   const shiftElapsedHtml = state.shiftStartedAt
@@ -1028,7 +1110,9 @@ function renderDriveHUD() {
 
     <div class="hud-address-card">
       <div class="hud-card-top-row">
-        <span class="hud-label">Destination</span>
+        ${viewing
+          ? `<span class="hud-label hud-label-delivered">✓ Delivered${shown.deliveredAt ? ` ${escapeHtml(formatClockTime(shown.deliveredAt))}` : ''}</span>`
+          : '<span class="hud-label">Destination</span>'}
         <button id="hud-edit-stop-btn" class="text-action-btn" type="button">Edit</button>
       </div>
 
@@ -1037,13 +1121,13 @@ function renderDriveHUD() {
 
       <!-- Compact Package Count ALWAYS first in the badge row -->
       <div class="hud-badges-row">
-        ${renderPkgBadge(current.packages || 1, false)}
-        ${zoneSummary(current) ? `<span class="hud-pill hud-pill-zone">${escapeHtml(zoneSummary(current))}</span>` : ''}
+        ${renderPkgBadge(shown.packages || 1, false)}
+        ${zoneSummary(shown) ? `<span class="hud-pill hud-pill-zone">${escapeHtml(zoneSummary(shown))}</span>` : ''}
         ${disp.unit ? `<span class="hud-pill">${escapeHtml(disp.unit)}</span>` : ''}
-        ${isUnverified(current) ? `<button id="hud-check-addr-btn" class="addr-check-chip" type="button" title="Address not verified — tap to fix" aria-label="Address not verified">⚠</button>` : ''}
+        ${isUnverified(shown) ? `<button id="hud-check-addr-btn" class="addr-check-chip" type="button" title="Address not verified — tap to fix" aria-label="Address not verified">⚠</button>` : ''}
       </div>
 
-      ${current.note ? `<div class="hud-note-box">${escapeHtml(current.note)}</div>` : ''}
+      ${shown.note ? `<div class="hud-note-box">${escapeHtml(shown.note)}</div>` : ''}
       ${disp.cityLine ? `<div class="hud-city-line">${escapeHtml(disp.cityLine)}</div>` : ''}
 
       <div class="hud-zone-selector" aria-label="Car Location">
@@ -1063,39 +1147,46 @@ function renderDriveHUD() {
           <span>${isWaze ? 'Open Waze' : 'Open Maps'}</span>
           <span class="big-btn-sub">${isWaze ? 'Turn-by-turn' : 'Single address'}</span>
         </button>
+        ${viewing ? `
+        <button id="hud-undeliver-btn" class="big-btn btn-undeliver" type="button">
+          <span>↩ Undeliver</span>
+          <span class="big-btn-sub">Make it my current stop</span>
+        </button>` : `
         <button id="hud-done-next-btn" class="big-btn btn-done" type="button">
           <span>Delivered →</span>
           <span class="big-btn-sub">${next ? 'Next stop' : 'Finish route'}</span>
-        </button>
+        </button>`}
       </div>
 
       <div class="hud-secondary-btns">
-        <button id="hud-prev-btn" class="sec-btn" type="button">← Previous</button>
+        ${viewing
+          ? '<button id="hud-back-route-btn" class="sec-btn" type="button">← Back to Route</button>'
+          : '<button id="hud-prev-btn" class="sec-btn" type="button">← Previous</button>'}
         <button id="hud-batch-btn" class="sec-btn batch-sec" type="button">${isWaze ? `Maps Batch ${pendingBatchCount} ↗` : `Batch Next ${pendingBatchCount} ↗`}</button>
         <button id="hud-all-stops-btn" class="sec-btn" type="button">Stops (${pendingTotal})</button>
       </div>
     </div>
   `;
 
-  container.querySelector('#hud-edit-stop-btn')?.addEventListener('click', () => openEditModal(current.id));
+  container.querySelector('#hud-edit-stop-btn')?.addEventListener('click', () => openEditModal(shown.id));
 
   container.querySelectorAll('[data-quick-zone]').forEach((chip) => {
     chip.addEventListener('click', () => {
       const z = chip.dataset.quickZone;
-      const pkgZones = getPkgZones(current);
+      const pkgZones = getPkgZones(shown);
       if (pkgZones.length === 1) {
         // Single package: tap toggles its zone, as before
-        syncStopPackages(current, [pkgZones[0] === z ? '' : z]);
+        syncStopPackages(shown, [pkgZones[0] === z ? '' : z]);
       } else {
         // Several packages: each tap places the next unplaced package in this zone.
         // Once all are placed, open the editor to move them around.
         const firstUnplaced = pkgZones.indexOf('');
         if (firstUnplaced === -1) {
-          openEditModal(current.id);
+          openEditModal(shown.id);
           return;
         }
         pkgZones[firstUnplaced] = z;
-        syncStopPackages(current, pkgZones);
+        syncStopPackages(shown, pkgZones);
       }
       saveState();
       renderAll();
@@ -1104,11 +1195,11 @@ function renderDriveHUD() {
 
   // Always compute the Google Maps URL dynamically from the live current stop object on click!
   container.querySelector('#hud-go-maps-btn')?.addEventListener('click', () => {
-    const latest = state.stops.find((s) => s.id === current.id) || current;
+    const latest = state.stops.find((s) => s.id === shown.id) || shown;
     openSingleStopInMaps(latest);
   });
 
-  container.querySelector('#hud-check-addr-btn')?.addEventListener('click', () => openEditModal(current.id));
+  container.querySelector('#hud-check-addr-btn')?.addEventListener('click', () => openEditModal(shown.id));
 
   container.querySelector('#hud-batch-btn')?.addEventListener('click', () => {
     const { pendingIndex: pIdx } = getActiveStopAndNext();
@@ -1118,24 +1209,73 @@ function renderDriveHUD() {
 
   container.querySelector('#hud-done-next-btn')?.addEventListener('click', () => markCurrentDelivered());
   container.querySelector('#hud-prev-btn')?.addEventListener('click', () => stepActiveStop(-1));
+  container.querySelector('#hud-undeliver-btn')?.addEventListener('click', () => undeliverAndDriveTo(shown));
+  container.querySelector('#hud-back-route-btn')?.addEventListener('click', () => {
+    viewingDeliveredId = null;
+    renderDriveHUD();
+  });
   container.querySelector('#hud-all-stops-btn')?.addEventListener('click', () => switchView('stops'));
+}
+
+/* ==========================================
+   DELIVER / UNDELIVER
+   The only two places a stop's delivered state changes. Callers save and redraw.
+   ========================================== */
+
+/** Mark a stop delivered now, with its split since the previous delivery (or shift start). */
+function deliverStop(stop, now = Date.now()) {
+  const priorDeliveredTimes = state.stops
+    .filter((s) => s.done && s !== stop && typeof s.deliveredAt === 'number')
+    .map((s) => s.deliveredAt);
+  const prevAnchor = priorDeliveredTimes.length > 0
+    ? Math.max(...priorDeliveredTimes)
+    : (state.shiftStartedAt || now);
+  stop.done = true;
+  stop.deliveredAt = now;
+  stop.splitMs = Math.max(0, now - prevAnchor);
+}
+
+/** Put a delivered stop back on the route (its delivery time and split are cleared). */
+function undeliverStop(stop) {
+  stop.done = false;
+  delete stop.deliveredAt;
+  delete stop.splitMs;
+}
+
+/** Open a delivered stop in the Drive view, where the big button becomes Undeliver. */
+function showDeliveredStopInDrive(stopId) {
+  viewingDeliveredId = stopId;
+  switchView('drive');
+  renderDriveHUD();
+}
+
+/** The delivered stop open in the Drive view, or null (clears itself if it no longer applies). */
+function viewedDeliveredStop() {
+  const stop = viewingDeliveredId ? state.stops.find((s) => s.id === viewingDeliveredId) : null;
+  if (!stop || !stop.done) {
+    viewingDeliveredId = null;
+    return null;
+  }
+  return stop;
+}
+
+/** Drive view's Undeliver: put the stop back on the route as the current stop, ready for Maps. */
+function undeliverAndDriveTo(stop) {
+  undeliverStop(stop);
+  state.activeStopId = stop.id;
+  viewingDeliveredId = null;
+  playFeedbackTone('undo');
+  navigator.vibrate?.([35, 45, 35]);
+  saveState();
+  renderAll();
+  showToast(`Undelivered ${parseDisplayAddress(stop.rawAddress).houseNumber} — it's your current stop`);
 }
 
 function markCurrentDelivered() {
   const { current, next } = getActiveStopAndNext();
   if (!current) return;
 
-  const now = Date.now();
-  const priorDeliveredTimes = state.stops
-    .filter((s) => s.done && s.id !== current.id && typeof s.deliveredAt === 'number')
-    .map((s) => s.deliveredAt);
-  const prevAnchor = priorDeliveredTimes.length > 0
-    ? Math.max(...priorDeliveredTimes)
-    : (state.shiftStartedAt || now);
-
-  current.done = true;
-  current.deliveredAt = now;
-  current.splitMs = Math.max(0, now - prevAnchor);
+  deliverStop(current);
   state.activeStopId = next ? next.id : null;
 
   playFeedbackTone('done');
@@ -1144,7 +1284,7 @@ function markCurrentDelivered() {
   renderAll();
 
   const splitLabel = formatDuration(current.splitMs);
-  // No Undo on the Drive screen: a delivered stop is put back from the Stops list (Undeliver).
+  // No Undo here: tap the stop in the Stops list (or its map pin) to open it in Drive, then Undeliver.
   showToast(`Delivered ${parseDisplayAddress(current.rawAddress).houseNumber} (+${splitLabel})`);
 }
 
@@ -1165,11 +1305,6 @@ function renderStopsView() {
   const areaInput = document.getElementById('area-input');
   if (areaInput && document.activeElement !== areaInput) {
     areaInput.value = state.areaLabel;
-  }
-
-  const restoreBtn = document.getElementById('restore-order-btn');
-  if (restoreBtn) {
-    restoreBtn.style.display = state.previousOrderSnapshot ? 'inline-flex' : 'none';
   }
 
   const pending = getPendingStops();
@@ -1208,7 +1343,7 @@ function renderStopsView() {
   if (!listEl) return;
 
   if (state.stops.length === 0) {
-    listEl.innerHTML = `<p class="helper-hint" style="text-align:center; padding:12px 0;">No stops in your route yet.</p>`;
+    listEl.innerHTML = `<p class="helper-hint list-empty">No stops in your route yet.</p>`;
     return;
   }
 
@@ -1223,29 +1358,28 @@ function renderStopsView() {
       const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
 
       return `
-        <div class="stop-row ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''} ${isUnverified(stop) ? 'unverified' : ''}" data-stop-id="${stop.id}" data-pending="${!stop.done}">
+        <div class="stop-row ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''} ${isUnverified(stop) ? 'unverified' : ''}" data-stop-id="${escapeHtml(stop.id)}" data-pending="${!stop.done}">
           ${!stop.done ? `
-            <div class="drag-zone" data-drag-zone="${stop.id}" title="Drag to reorder">
+            <div class="drag-zone" data-drag-zone="${escapeHtml(stop.id)}" title="Drag to reorder">
               <span class="drag-handle">${GRIP_SVG}</span>
               <div class="stop-num-badge">${idx + 1}</div>
             </div>
           ` : `
             <div class="stop-num-badge">✓</div>
           `}
-          <div class="stop-row-body" data-select-stop="${stop.id}">
+          <div class="stop-row-body" data-select-stop="${escapeHtml(stop.id)}">
             <div class="stop-row-addr">${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}</div>
             <div class="stop-row-sub">
               ${renderPkgBadge(stop.packages || 1, true)}
-              ${zoneSummary(stop) ? `<span style="color:var(--zone-amber); font-weight:700;">${escapeHtml(zoneSummary(stop))}</span>` : ''}
+              ${zoneSummary(stop) ? `<span class="zone-text">${escapeHtml(zoneSummary(stop))}</span>` : ''}
               ${disp.unit ? `<span>${escapeHtml(disp.unit)}</span>` : ''}
               ${stop.note ? `<span>· ${escapeHtml(stop.note)}</span>` : ''}
               ${stop.done && typeof stop.splitMs === 'number' ? `<span class="log-split-pill">+${escapeHtml(formatDuration(stop.splitMs))}</span>` : ''}
             </div>
           </div>
           <div class="stop-row-actions">
-            ${isUnverified(stop) ? `<button class="addr-check-chip" data-check-addr="${stop.id}" title="Address not verified — tap to fix" aria-label="Address not verified" type="button">⚠</button>` : ''}
-            ${stop.done ? `<button class="undeliver-btn" data-reopen="${stop.id}" title="Put this stop back on the route" type="button">Undeliver</button>` : ''}
-            <button class="mini-btn" data-edit="${stop.id}" title="Edit Stop" type="button">•••</button>
+            ${isUnverified(stop) ? `<button class="addr-check-chip" data-check-addr="${escapeHtml(stop.id)}" title="Address not verified — tap to fix" aria-label="Address not verified" type="button">⚠</button>` : ''}
+            <button class="mini-btn" data-edit="${escapeHtml(stop.id)}" title="Edit Stop" type="button">•••</button>
           </div>
         </div>
       `;
@@ -1264,10 +1398,10 @@ function renderStopsView() {
       const id = el.dataset.selectStop;
       const stop = state.stops.find((s) => s.id === id);
       if (!stop) return;
+      // A delivered stop opens in Drive (big button = Undeliver); a tap never changes it.
       if (stop.done) {
-        stop.done = false;
-        delete stop.deliveredAt;
-        delete stop.splitMs;
+        showDeliveredStopInDrive(stop.id);
+        return;
       }
       state.activeStopId = stop.id;
       saveState();
@@ -1280,21 +1414,6 @@ function renderStopsView() {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       openEditModal(btn.dataset.checkAddr);
-    });
-  });
-
-  listEl.querySelectorAll('[data-reopen]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const st = state.stops.find((s) => s.id === btn.dataset.reopen);
-      if (st) {
-        st.done = false;
-        delete st.deliveredAt;
-        delete st.splitMs;
-        ensureValidActiveStop();
-        saveState();
-        renderAll();
-        showToast(`Undelivered ${parseDisplayAddress(st.rawAddress).houseNumber} — back on the route`);
-      }
     });
   });
 
@@ -1492,43 +1611,10 @@ function wireTouchDragAndDrop(listEl, markDragged) {
 }
 
 /* ==========================================
-   RENDER 3: ROUTE PREVIEW MAP (MANUAL-ONLY PINNING, SHARED COORDINATES)
+   RENDER 3: ROUTE PREVIEW MAP
+   A picture of the Stops list: verified stops, numbered and joined in list order. It has no
+   data or address checks of its own; reorder or Optimize the list and the map follows.
    ========================================== */
-async function pinAllStopsOnMap({ recheck = false } = {}) {
-  if (mapAutoPinInFlight || state.stops.length === 0) return;
-  mapAutoPinInFlight = true;
-  const mapLocateBtn = document.getElementById('map-locate-all-btn');
-  if (mapLocateBtn) {
-    mapLocateBtn.disabled = true;
-    mapLocateBtn.textContent = 'Checking...';
-  }
-
-  try {
-    if (!state.areaLabel) {
-      try {
-        const pos = await getCurrentGPSPosition(4500);
-        state.gpsCoords = { lat: pos.lat, lon: pos.lon };
-        const detectedArea = await detectArea(pos.lat, pos.lon);
-        if (detectedArea) state.areaLabel = detectedArea;
-      } catch {
-        // continue with available context
-      }
-    }
-    await verifyStops(state.stops, {
-      recheck,
-      onProgress: (d, t) => {
-        if (mapLocateBtn) mapLocateBtn.textContent = `Checking ${d}/${t}...`;
-      }
-    });
-    saveState();
-    renderStopsView();
-  } finally {
-    mapAutoPinInFlight = false;
-    if (mapLocateBtn) mapLocateBtn.disabled = false;
-    initOrUpdateMap();
-  }
-}
-
 let placingStopId = null;
 let placingPoint = null;
 
@@ -1577,7 +1663,20 @@ function renderPlacingBar(stop) {
 
 function initOrUpdateMap() {
   const mapEl = document.getElementById('route-map');
-  if (!mapEl || !window.L) return;
+  const pending = state.stops.filter((s) => !s.done);
+  const done = state.stops.filter((s) => s.done);
+  const allOrdered = [...pending, ...done];
+  const verifiedCount = allOrdered.filter((s) => locationOf(s)).length;
+  const unverifiedCount = pending.filter(isUnverified).length;
+
+  const summaryEl = document.getElementById('map-summary-text');
+  if (summaryEl) {
+    summaryEl.textContent = allOrdered.length === 0
+      ? 'Route Preview · No stops'
+      : `Route Preview · ${verifiedCount}/${allOrdered.length} on map${unverifiedCount ? ` · ⚠ ${unverifiedCount} not verified` : ''}${addressCheckProgress ? ' · checking addresses…' : ''}`;
+  }
+
+  if (!mapEl || !window.L) return; // map library not loaded (e.g. first open with no signal)
 
   if (!leafletMap) {
     leafletMap = window.L.map(mapEl, { zoomControl: true }).setView([39.8283, -98.5795], 4);
@@ -1590,34 +1689,6 @@ function initOrUpdateMap() {
 
   leafletMap.invalidateSize();
   leafletLayerGroup.clearLayers();
-
-  const pending = state.stops.filter((s) => !s.done);
-  const done = state.stops.filter((s) => s.done);
-  const allOrdered = [...pending, ...done];
-  const verifiedCount = allOrdered.filter((s) => locationOf(s)).length;
-  const uncheckedCount = pending.filter((s) => s.addrCheck === undefined).length;
-  const unverifiedCount = pending.filter(isUnverified).length;
-
-  const summaryEl = document.getElementById('map-summary-text');
-  if (summaryEl) {
-    summaryEl.textContent = allOrdered.length === 0
-      ? 'Route Preview · No stops'
-      : `Route Preview · ${verifiedCount}/${allOrdered.length} on map${unverifiedCount ? ` · ⚠ ${unverifiedCount} not verified` : ''}`;
-  }
-
-  const mapLocateBtn = document.getElementById('map-locate-all-btn');
-  if (mapLocateBtn && !mapAutoPinInFlight) {
-    mapLocateBtn.hidden = false;
-    if (uncheckedCount > 0) {
-      mapLocateBtn.textContent = `Check Addresses (${uncheckedCount})`;
-      mapLocateBtn.className = 'btn btn-primary';
-    } else if (unverifiedCount > 0) {
-      mapLocateBtn.textContent = `Re-check ⚠ (${unverifiedCount})`;
-      mapLocateBtn.className = 'btn';
-    } else {
-      mapLocateBtn.hidden = true;
-    }
-  }
 
   const boundsPoints = [];
   const routeLineCoords = [];
@@ -1635,8 +1706,7 @@ function initOrUpdateMap() {
     routeLineCoords.push([state.gpsCoords.lat, state.gpsCoords.lon]);
   }
 
-  // Stops on the same spot (units in one building, or several houses the geocoder could only
-  // place on the street) share one pin, so none of them hide under another.
+  // Stops on the same spot (e.g. units in one building) share one pin, so none hide under another.
   const pinGroups = new Map();
   allOrdered.forEach((stop, idx) => {
     const loc = locationOf(stop);
@@ -1652,7 +1722,6 @@ function initOrUpdateMap() {
     const { stop: lead } = group[0];
     const isCurrent = group.some(({ stop }) => !stop.done && stop.id === state.activeStopId);
     const allDone = group.every(({ stop }) => stop.done);
-    const approx = group.some(({ stop }) => stop.geoPrecision === 'street');
     const numbers = group.filter(({ stop }) => !stop.done).map(({ num }) => num);
     let label;
     if (allDone) label = group.length > 1 ? `✓${group.length}` : '✓';
@@ -1663,7 +1732,7 @@ function initOrUpdateMap() {
 
     const icon = window.L.divIcon({
       className: '',
-      html: `<div class="map-pin-icon ${isCurrent ? 'current' : ''} ${allDone ? 'done' : ''} ${approx ? 'approx' : ''}" style="width:${width}px;height:28px;">${label}</div>`,
+      html: `<div class="map-pin-icon ${isCurrent ? 'current' : ''} ${allDone ? 'done' : ''}" style="width:${width}px;height:28px;">${label}</div>`,
       iconSize: [width, 28],
       iconAnchor: [width / 2, 14]
     });
@@ -1672,37 +1741,31 @@ function initOrUpdateMap() {
     const popupDiv = document.createElement('div');
     if (group.length > 1) {
       const head = document.createElement('div');
-      head.style.cssText = 'font-size:0.78rem; font-weight:700; margin-bottom:6px;';
-      head.textContent = approx
-        ? `${group.length} stops on this pin — the map only found the street, not each house`
-        : `${group.length} stops at this spot`;
-      popupDiv.appendChild(head);
-    } else if (approx) {
-      const head = document.createElement('div');
-      head.style.cssText = 'font-size:0.78rem; font-weight:700; margin-bottom:6px;';
-      head.textContent = 'Approximate — the map only found the street';
+      head.className = 'map-pop-meta';
+      head.textContent = `${group.length} stops at this spot`;
       popupDiv.appendChild(head);
     }
 
     group.forEach(({ stop, num }, i) => {
       const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
       const item = document.createElement('div');
-      if (i > 0) item.style.cssText = 'border-top:1px solid rgba(127,127,127,0.35); margin-top:8px; padding-top:8px;';
+      item.className = 'map-pop-item';
       item.innerHTML = `
-        <div style="font-weight:800; font-size:0.98rem; margin-bottom:4px;">${stop.done ? '✓' : `#${num}`}: ${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}${disp.unit ? ` · ${escapeHtml(disp.unit)}` : ''}</div>
-        <div style="font-size:0.78rem; font-weight:700; margin-bottom:6px;">
+        <div class="map-pop-title">${stop.done ? '✓' : `#${num}`}: ${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}${disp.unit ? ` · ${escapeHtml(disp.unit)}` : ''}</div>
+        <div class="map-pop-meta">
           ${stop.packages || 1} pkg${(stop.packages || 1) > 1 ? 's' : ''}${zoneSummary(stop) ? ` · ${escapeHtml(zoneSummary(stop))}` : ''}
         </div>
-        <div style="display:flex; gap:6px; margin-top:6px;">
-          <button data-act="hud" style="padding:6px 10px; border-radius:0; border:none; background:#0ea5e9; color:#04131d; font-weight:800; cursor:pointer;">Show in Drive</button>
-          <button data-act="maps" style="padding:6px 10px; border-radius:0; border:none; background:#2563eb; color:#fff; font-weight:700; cursor:pointer;">${state.navApp === 'waze' ? 'Waze ↗' : 'Maps ↗'}</button>
+        <div class="map-pop-actions">
+          <button data-act="hud" class="map-pop-btn primary" type="button">Show in Drive</button>
+          <button data-act="maps" class="map-pop-btn maps" type="button">${state.navApp === 'waze' ? 'Waze ↗' : 'Maps ↗'}</button>
         </div>
       `;
       item.querySelector('[data-act="hud"]')?.addEventListener('click', () => {
+        // A delivered stop opens in Drive (big button = Undeliver); the map never changes it.
         if (stop.done) {
-          stop.done = false;
-          delete stop.deliveredAt;
-          delete stop.splitMs;
+          leafletMap?.closePopup();
+          showDeliveredStopInDrive(stop.id);
+          return;
         }
         state.activeStopId = stop.id;
         saveState();
@@ -1752,8 +1815,10 @@ function initOrUpdateMap() {
     return;
   }
 
-  if (boundsPoints.length > 0) {
+  // Keep the driver's zoom on redraws; fit to the pins only when Preview opens
+  if (fitMapOnNextDraw && boundsPoints.length > 0) {
     leafletMap.fitBounds(boundsPoints, { padding: [36, 36], maxZoom: 16 });
+    fitMapOnNextDraw = false;
   }
 }
 
@@ -1772,9 +1837,9 @@ function renderShiftLogs() {
 
   if (logs.length === 0) {
     listEl.innerHTML = `
-      <div class="card-panel" style="text-align:center; padding:26px 18px;">
-        <div style="font-weight:800; font-size:1.05rem;">No Saved Shifts Yet</div>
-        <p class="helper-hint" style="margin-top:4px;">
+      <div class="card-panel log-empty">
+        <div class="log-empty-title">No Saved Shifts Yet</div>
+        <p class="helper-hint">
           Tap <strong>New Shift</strong> in the Stops tab when finishing a route to save your itinerary here. (<strong>Reset Shift</strong> wipes without saving.)
         </p>
       </div>
@@ -1799,7 +1864,7 @@ function renderShiftLogs() {
       const avgGapLabel = hasAvgGap ? formatDuration(log.avgBetweenMs) : '';
 
       return `
-        <div class="log-card" data-log-id="${log.id}">
+        <div class="log-card" data-log-id="${escapeHtml(log.id)}">
           <div class="log-card-header">
             <div>
               <div class="log-date">${escapeHtml(dateStr)}${windowStr ? ` · ${escapeHtml(windowStr)}` : ''}</div>
@@ -1808,22 +1873,22 @@ function renderShiftLogs() {
                 ${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
               </div>
             </div>
-            <div style="display:flex; gap:6px;">
-              <button class="text-action-btn" data-toggle-log="${log.id}" type="button">Details</button>
-              <button class="text-action-btn" style="color:var(--danger);" data-delete-log="${log.id}" type="button">Delete</button>
+            <div class="log-card-actions">
+              <button class="text-action-btn" data-toggle-log="${escapeHtml(log.id)}" type="button">Details</button>
+              <button class="text-action-btn tone-danger" data-delete-log="${escapeHtml(log.id)}" type="button">Delete</button>
             </div>
           </div>
 
           <div class="log-stats-row">
-            ${totalTimeLabel ? `<span class="log-stat-pill" style="color:var(--enki-teal);">Total: ${escapeHtml(totalTimeLabel)}</span>` : ''}
+            ${totalTimeLabel ? `<span class="log-stat-pill tone-teal">Total: ${escapeHtml(totalTimeLabel)}</span>` : ''}
             ${avgGapLabel ? `<span class="log-stat-pill">Avg gap: ${escapeHtml(avgGapLabel)}</span>` : ''}
-            <span class="log-stat-pill" style="color:var(--done-green);">${log.deliveredStops}/${log.totalStops} Delivered</span>
-            ${incomplete > 0 ? `<span class="log-stat-pill" style="color:var(--zone-amber);">${incomplete} Incomplete</span>` : ''}
-            <span class="log-stat-pill" style="color:var(--pkg-violet);">${log.totalPackages || log.totalStops} Pkgs</span>
+            <span class="log-stat-pill tone-green">${log.deliveredStops}/${log.totalStops} Delivered</span>
+            ${incomplete > 0 ? `<span class="log-stat-pill tone-amber">${incomplete} Incomplete</span>` : ''}
+            <span class="log-stat-pill tone-violet">${log.totalPackages || log.totalStops} Pkgs</span>
           </div>
 
-          <div id="log-details-${log.id}" class="log-stops-details">
-            ${log.startedAt ? `<div style="font-size:0.75rem; color:var(--text-muted); padding:2px 4px;">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
+          <div id="log-details-${escapeHtml(log.id)}" class="log-stops-details">
+            ${log.startedAt ? `<div class="log-shift-start">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
             ${(log.stops || [])
               .map((s, idx) => {
                 const d = parseDisplayAddress(s.rawAddress, log.areaLabel);
@@ -1831,19 +1896,19 @@ function renderShiftLogs() {
                 const splitStr = s.done && typeof s.splitMs === 'number' ? `+${formatDuration(s.splitMs)}` : '';
                 return `
                   <div class="log-stop-line">
-                    <div style="min-width:0; flex:1;">
-                      <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600;">
-                        <strong style="color:${s.done ? 'var(--done-green)' : 'var(--zone-amber)'}; margin-right:5px;">${s.done ? '✓' : '○'}</strong>
+                    <div class="log-stop-main">
+                      <div class="log-stop-title">
+                        <strong class="log-stop-mark ${s.done ? 'tone-green' : 'tone-amber'}">${s.done ? '✓' : '○'}</strong>
                         ${idx + 1}. ${escapeHtml(d.houseNumber)} ${escapeHtml(d.streetName)}${d.unit ? ' ' + escapeHtml(d.unit) : ''}
                       </div>
                       ${(delivClock || zoneSummary(s)) ? `
-                        <div style="display:flex; gap:6px; align-items:center; margin-top:2px; padding-left:16px;">
+                        <div class="log-stop-sub">
                           ${delivClock ? `<span class="log-clock-text">Delivered ${escapeHtml(delivClock)}</span>` : ''}
-                          ${zoneSummary(s) ? `<span style="font-size:0.72rem; color:var(--zone-amber); font-weight:700;">${escapeHtml(zoneSummary(s))}</span>` : ''}
+                          ${zoneSummary(s) ? `<span class="zone-text">${escapeHtml(zoneSummary(s))}</span>` : ''}
                         </div>
                       ` : ''}
                     </div>
-                    <span style="flex-shrink:0; display:inline-flex; align-items:center; gap:5px;">
+                    <span class="log-stop-side">
                       ${splitStr ? `<span class="log-split-pill" title="Time since previous stop (or shift start for 1st delivery)">${escapeHtml(splitStr)}</span>` : ''}
                       ${renderPkgBadge(s.packages || 1, true)}
                     </span>
@@ -1970,7 +2035,6 @@ async function handleNewShiftClick() {
   state.stops = [];
   state.shiftStartedAt = null;
   state.activeStopId = null;
-  state.previousOrderSnapshot = null;
   lastAddActions = [];
   saveLogs();
   saveState();
@@ -1995,7 +2059,6 @@ async function clearAllStops() {
   state.stops = [];
   state.shiftStartedAt = null;
   state.activeStopId = null;
-  state.previousOrderSnapshot = null;
   saveState();
   renderAll();
   showToast('Shift wiped (no log saved)');
@@ -2023,7 +2086,7 @@ function renderBackupStatus() {
     : 'No backup yet';
 }
 
-/** Download route + shift history + settings as one JSON file (Gemini key left out). */
+/** Download route + shift history + settings as one JSON file (Gemini and Google keys left out). */
 function downloadBackup() {
   saveState();
   saveLogs();
@@ -2036,8 +2099,9 @@ function downloadBackup() {
     showToast('Could not read saved data for backup');
     return;
   }
-  delete savedState.geminiApiKey;
-  delete savedState.googleMapsKey;
+  for (const setting of SETTINGS) {
+    if (setting.secret) delete savedState[setting.key]; // API keys never go into backup files
+  }
 
   const now = Date.now();
   const backup = {
@@ -2091,13 +2155,15 @@ async function restoreFromBackupFile(file) {
   const when = typeof backup.createdAt === 'number' ? formatBackupTime(backup.createdAt) : 'unknown date';
   const ok = await openConfirmDialog({
     title: 'Restore Backup?',
-    message: `Backup from ${when}\n${stopCount} stop${stopCount === 1 ? '' : 's'} · ${backup.logs.length} shift log${backup.logs.length === 1 ? '' : 's'}\n\nThis replaces your current route, shift history and settings. Your Gemini key stays as it is.`,
+    message: `Backup from ${when}\n${stopCount} stop${stopCount === 1 ? '' : 's'} · ${backup.logs.length} shift log${backup.logs.length === 1 ? '' : 's'}\n\nThis replaces your current route, shift history and settings. Your Gemini and Google keys stay as they are.`,
     confirmLabel: 'Restore',
     danger: true
   });
   if (!ok) return;
 
-  const restoredState = { ...backup.state, geminiApiKey: state.geminiApiKey || '', googleMapsKey: state.googleMapsKey || '' };
+  // The phone's own API keys stay as they are (backups never hold them)
+  const keptKeys = Object.fromEntries(SETTINGS.filter((setting) => setting.secret).map((setting) => [setting.key, state[setting.key]]));
+  const restoredState = { ...backup.state, ...keptKeys };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(restoredState));
     localStorage.setItem(LOGS_KEY, JSON.stringify(backup.logs));
@@ -2109,9 +2175,7 @@ async function restoreFromBackupFile(file) {
 }
 
 async function loadDemoRoute() {
-  if (!state.areaLabel || state.areaLabel.includes('Boise')) {
-    state.areaLabel = 'Prescott Valley, AZ 86314';
-  }
+  if (!state.areaLabel) state.areaLabel = 'Prescott Valley, AZ';
   await addStopsWithDuplicateCheck(SAMPLE_STOPS);
   document.getElementById('settings-modal')?.classList.remove('open');
   switchView('drive');
@@ -2152,7 +2216,7 @@ function resetAddressAssist(stop, { autoSuggest = false } = {}) {
   const placeBtn = document.getElementById('edit-place-on-map-btn');
   if (placeBtn) placeBtn.hidden = !stop || stop.done;
   if (stop?.addrCheck === 'ok') {
-    const by = { google: ' by Google', manual: ' (placed on map)' }[stop.addrSource] || '';
+    const by = { google: ' by Google', 'google-pick': ' (picked from Google)', manual: ' (placed on map)', demo: ' (demo stop)' }[stop.addrSource] || '';
     setAddrStatus(`✓ Address verified${by}`, 'ok');
   } else if (stop?.addrCheck === 'review') {
     setAddrStatus(
@@ -2219,7 +2283,7 @@ async function pickAddrSuggestion(suggestion) {
     return;
   }
   input.value = result.matchedAddress;
-  addrPick = result;
+  addrPick = { ...result, source: 'google-pick' }; // picked by the driver: kept on Route City re-checks
   hideAddrSuggestions();
   setAddrStatus('✓ Address verified by Google', 'ok');
 }
@@ -2296,15 +2360,15 @@ function renderEditPackageZones() {
   if (!chipRow || !list) return;
 
   if (editingPkgZones.length <= 1) {
-    chipRow.style.display = '';
-    list.style.display = 'none';
+    chipRow.hidden = false;
+    list.hidden = true;
     list.innerHTML = '';
     syncEditZoneChips();
     return;
   }
 
-  chipRow.style.display = 'none';
-  list.style.display = 'flex';
+  chipRow.hidden = true;
+  list.hidden = false;
   const options = ['', ...CAR_ZONES];
   list.innerHTML = editingPkgZones
     .map((zone, i) => `
@@ -2339,19 +2403,89 @@ function closeEditModal(shouldResumeVoice = false) {
   }
 }
 
+/* ==========================================
+   API KEYS: status on Settings, the keys themselves on the Advanced screen
+   Each key that is set is checked when the app opens and when it's saved. No key = no line.
+   ========================================== */
+const KEY_CHECKS = {
+  googleMapsKey: {
+    label: 'Google Maps key',
+    test: async () => {
+      const n = await testGoogleKey();
+      if (n === 0) throw Object.assign(new Error('answered with no addresses — is Places API (New) enabled?'), { refused: true });
+    }
+  },
+  geminiApiKey: { label: 'Gemini key', test: () => testGeminiKey(state.geminiApiKey) }
+};
+// { [key]: { state: 'checking' | 'ok' | 'bad' | 'unknown', message } }
+const keyStatus = {};
+
+async function checkApiKey(key) {
+  if (!state[key]) {
+    delete keyStatus[key];
+    renderKeyStatus();
+    return;
+  }
+  keyStatus[key] = { state: 'checking', message: '' };
+  renderKeyStatus();
+  try {
+    await KEY_CHECKS[key].test();
+    keyStatus[key] = { state: 'ok', message: '' };
+  } catch (err) {
+    // Refused by Google (bad key, wrong site, API off, quota) vs. no answer (offline, slow)
+    const refused = Boolean(err?.refused || err?.status);
+    keyStatus[key] = { state: refused ? 'bad' : 'unknown', message: refused ? (err?.message || '') : 'no connection' };
+  }
+  renderKeyStatus();
+}
+
+function checkAllApiKeys() {
+  for (const key of Object.keys(KEY_CHECKS)) checkApiKey(key);
+}
+
+function renderKeyStatus() {
+  const list = document.getElementById('key-status-list');
+  if (!list) return;
+  const lines = Object.keys(KEY_CHECKS)
+    .filter((key) => state[key])
+    .map((key) => {
+      const st = keyStatus[key] || { state: 'checking' };
+      const text = {
+        checking: 'checking…',
+        ok: '✓ working',
+        bad: `✗ not working — ${st.message}`,
+        unknown: `couldn't check (${st.message})`
+      }[st.state];
+      return `<div class="key-status key-status-${st.state}"><span class="key-status-name">${escapeHtml(KEY_CHECKS[key].label)}:</span> ${escapeHtml(text)}</div>`;
+    });
+  list.hidden = lines.length === 0;
+  list.innerHTML = lines.join('');
+}
+
+function openAdvancedModal() {
+  fillSettingsForm('advanced');
+  document.getElementById('advanced-modal')?.classList.add('open');
+}
+
+function saveAdvancedKeys() {
+  const changed = readSettingsForm('advanced');
+  if (changed.includes('googleMapsKey')) {
+    setGoogleMapsKey(state.googleMapsKey);
+    if (state.googleMapsKey) {
+      // Re-check stops the free lookup couldn't confirm, now that Google can help
+      scheduleBackgroundGeocode(state.stops.filter((st) => !st.done && st.addrCheck !== 'ok'), { recheck: true });
+    }
+  }
+  saveState();
+  for (const key of changed) checkApiKey(key);
+  document.getElementById('advanced-modal')?.classList.remove('open');
+  showToast(changed.length ? 'Keys saved' : 'No changes');
+}
+
 function openSettingsModal() {
   const settingsModal = document.getElementById('settings-modal');
-  document.getElementById('nav-app-select').value = state.navApp || 'google';
-  document.getElementById('carrier-select').value = state.carrier || 'UPS';
-  document.getElementById('confirm-add-toggle').checked = state.confirmWhenAdding;
-  document.getElementById('opt-closest-first-toggle').checked = state.optLockClosestFirst;
-  document.getElementById('opt-group-streets-toggle').checked = state.optGroupStreets;
-  document.getElementById('opt-tighten-toggle').checked = state.optTighten;
-  document.getElementById('opt-start-select').value = state.optStartFrom || 'gps';
-  document.getElementById('opt-end-select').value = state.optRoundTrip ? 'loop' : 'open';
-  document.getElementById('direct-intent-toggle').checked = state.useDirectIntent;
-  document.getElementById('gemini-key-input').value = state.geminiApiKey;
-  document.getElementById('google-maps-key-input').value = state.googleMapsKey;
+  fillSettingsForm('settings');
+  renderKeyStatus();
 
   const qrBody = document.getElementById('phone-qr-body');
   if (qrBody) {
@@ -2362,8 +2496,8 @@ function openSettingsModal() {
     } else {
       const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&margin=8&data=${encodeURIComponent(url)}`;
       qrBody.innerHTML = `
-        <img src="${escapeHtml(qrSrc)}" alt="QR Code for ENKI Route" style="width:148px;height:148px;border-radius:0;background:#fff;padding:4px;margin:4px auto;display:block;" />
-        <div style="margin-top:4px;word-break:break-all;font-size:0.75rem;">${escapeHtml(url)}</div>
+        <img src="${escapeHtml(qrSrc)}" alt="QR Code for ENKI Route" class="qr-img" />
+        <div class="qr-url">${escapeHtml(url)}</div>
       `;
     }
   }
@@ -2379,6 +2513,8 @@ function initApp() {
   if (settingsVersion) settingsVersion.textContent = `ENKI Route v${APP_VERSION}`;
   loadState();
   setGoogleMapsKey(state.googleMapsKey);
+  setLookupRangeMiles(state.lookupRangeMiles);
+  checkAllApiKeys();
   // Stops saved before v1.24 (or added offline) haven't been checked yet: check them quietly.
   setTimeout(() => scheduleBackgroundGeocode(state.stops), 1500);
   applyTheme();
@@ -2416,10 +2552,7 @@ function initApp() {
   // Area Input & Detect GPS
   const areaInput = document.getElementById('area-input');
   areaInput?.addEventListener('change', () => {
-    state.areaLabel = areaInput.value.trim();
-    saveState();
-    renderAll();
-    scheduleBackgroundGeocode(state.stops);
+    if (setRouteCity(areaInput.value)) showToast('Route City changed — checking all stops again');
   });
 
   const detectGpsBtn = document.getElementById('detect-gps-btn');
@@ -2427,13 +2560,10 @@ function initApp() {
     detectGpsBtn.classList.add('locating');
     detectGpsBtn.disabled = true;
     try {
-      const pos = await getCurrentGPSPosition();
-      state.gpsCoords = { lat: pos.lat, lon: pos.lon };
-      const label = await detectArea(pos.lat, pos.lon);
-      state.areaLabel = label;
-      saveState();
-      renderAll();
-      showToast(`Area set: ${label}`);
+      const { area: label } = await readGps({ withArea: true });
+      if (!label) throw new Error('Could not detect the town from GPS.');
+      const rechecking = setRouteCity(label);
+      showToast(rechecking ? `Route City set: ${label} — checking all stops again` : `Route City: ${label}`);
     } catch (err) {
       showToast(err?.message || 'Could not detect GPS. Enter City/ZIP manually.');
     } finally {
@@ -2456,9 +2586,8 @@ function initApp() {
     hubToggle.disabled = true;
     if (hubStatus) hubStatus.textContent = 'Reading GPS...';
     try {
-      const pos = await getCurrentGPSPosition(8000);
+      const { pos } = await readGps({ timeoutMs: 8000 });
       state.returnHub = { lat: pos.lat, lon: pos.lon, savedAt: Date.now() };
-      state.gpsCoords = { lat: pos.lat, lon: pos.lon };
       saveState();
       showToast('Return hub saved at your current location');
     } catch {
@@ -2544,9 +2673,9 @@ function initApp() {
     const reviewBox = document.getElementById('ocr-review-box');
     const reviewList = document.getElementById('ocr-review-list');
 
-    statusEl.style.display = 'block';
+    statusEl.hidden = false;
     statusEl.textContent = 'Preparing scan...';
-    reviewBox.style.display = 'none';
+    reviewBox.hidden = true;
 
     try {
       const { items, rawText } = await scanPhotosForAddresses(fileList, {
@@ -2585,7 +2714,7 @@ function initApp() {
         `
         )
         .join('');
-      reviewBox.style.display = 'flex';
+      reviewBox.hidden = false;
     } catch (err) {
       statusEl.textContent = err?.message || 'Photo scan failed.';
     }
@@ -2616,8 +2745,8 @@ function initApp() {
         });
       }
     });
-    document.getElementById('ocr-review-box').style.display = 'none';
-    document.getElementById('scan-status').style.display = 'none';
+    document.getElementById('ocr-review-box').hidden = true;
+    document.getElementById('scan-status').hidden = true;
     pendingOcrItems = [];
 
     const { added, merged } = await addStopsWithDuplicateCheck(selected);
@@ -2629,8 +2758,8 @@ function initApp() {
 
   document.getElementById('ocr-cancel-btn')?.addEventListener('click', () => {
     pendingOcrItems = [];
-    document.getElementById('ocr-review-box').style.display = 'none';
-    document.getElementById('scan-status').style.display = 'none';
+    document.getElementById('ocr-review-box').hidden = true;
+    document.getElementById('scan-status').hidden = true;
   });
 
   // Bulk Paste / Single Add
@@ -2672,10 +2801,6 @@ function initApp() {
       return;
     }
 
-    if (!state.previousOrderSnapshot) {
-      state.previousOrderSnapshot = state.stops.map((s) => s.id);
-    }
-
     optBtn.disabled = true;
     const origLabel = optBtn.textContent;
     optBtn.textContent = 'Optimizing...';
@@ -2685,16 +2810,8 @@ function initApp() {
       if (state.optStartFrom === 'gps') {
         try {
           if (optStatus) optStatus.textContent = 'Reading GPS...';
-          const gps = await getCurrentGPSPosition(4500);
-          state.gpsCoords = { lat: gps.lat, lon: gps.lon };
-          if (!state.areaLabel) {
-            try {
-              const detected = await detectArea(gps.lat, gps.lon);
-              if (detected) state.areaLabel = detected;
-            } catch {
-              // ignore reverse lookup error
-            }
-          }
+          const { area } = await readGps({ timeoutMs: 4500, withArea: !state.areaLabel });
+          if (area && !state.areaLabel) state.areaLabel = area;
         } catch {
           gpsWarning = state.gpsCoords?.lat
             ? ' (live GPS timed out — used last GPS)'
@@ -2702,7 +2819,9 @@ function initApp() {
         }
       }
 
-      // Verify not-yet-checked addresses first (lookup module), then order (optimization module)
+      // Verify not-yet-checked addresses first (lookup module), then order (optimization module).
+      // verifyStops waits for any check already running, so nothing is looked up twice.
+      if (optStatus) optStatus.textContent = 'Checking addresses...';
       await verifyStops(state.stops, {
         onProgress: (d, t) => {
           if (optStatus) optStatus.textContent = `Checking addresses ${d}/${t}...`;
@@ -2722,7 +2841,11 @@ function initApp() {
         }
       });
 
-      state.stops = result.reorderedStops;
+      // Stops added while optimizing go at the end; stops deleted meanwhile stay deleted.
+      const stillThere = new Set(state.stops);
+      const ordered = result.reorderedStops.filter((s) => stillThere.has(s));
+      const addedMeanwhile = state.stops.filter((s) => !result.reorderedStops.includes(s));
+      state.stops = [...ordered, ...addedMeanwhile];
       const firstPending = state.stops.find((s) => !s.done);
       state.activeStopId = firstPending ? firstPending.id : null;
       saveState();
@@ -2743,36 +2866,9 @@ function initApp() {
     }
   });
 
-  document.getElementById('restore-order-btn')?.addEventListener('click', () => {
-    if (!state.previousOrderSnapshot) return;
-    const orderMap = new Map(state.previousOrderSnapshot.map((id, idx) => [id, idx]));
-    state.stops.sort((a, b) => (orderMap.get(a.id) ?? 9999) - (orderMap.get(b.id) ?? 9999));
-    state.previousOrderSnapshot = null;
-    ensureValidActiveStop();
-    saveState();
-    renderAll();
-    if (optStatus) optStatus.textContent = '';
-    showToast('Restored previous stop order');
-  });
-
   // New Shift & Reset Shift
   document.getElementById('new-shift-btn')?.addEventListener('click', handleNewShiftClick);
   document.getElementById('clear-all-btn')?.addEventListener('click', clearAllStops);
-
-  // Route Preview Manual Load / Re-pin Button
-  document.getElementById('map-locate-all-btn')?.addEventListener('click', () => {
-    const unchecked = state.stops.some((s) => !s.done && s.addrCheck === undefined);
-    pinAllStopsOnMap({ recheck: !unchecked });
-  });
-
-  // Toast Undo
-  document.getElementById('toast-undo-btn')?.addEventListener('click', () => {
-    if (typeof undoSnapshot === 'function') {
-      undoSnapshot();
-      undoSnapshot = null;
-    }
-    document.getElementById('toast-bar')?.classList.remove('visible');
-  });
 
   // Edit / Confirm-Add Modal Events
   document.getElementById('edit-close-btn')?.addEventListener('click', () => closeEditModal(true));
@@ -2786,33 +2882,11 @@ function initApp() {
 
   // Address suggestions as you type (Google, only when a key is set)
   document.getElementById('edit-addr-input')?.addEventListener('input', (e) => {
-    if (addrPick && e.target.value.trim() !== addrPick.rawAddress) {
+    if (addrPick && e.target.value.trim() !== addrPick.matchedAddress) {
       addrPick = null;
       setAddrStatus('');
     }
     requestAddrSuggestions(e.target.value);
-  });
-
-  document.getElementById('google-key-test-btn')?.addEventListener('click', async () => {
-    const statusEl = document.getElementById('google-key-status');
-    const key = document.getElementById('google-maps-key-input').value.trim();
-    if (!key) {
-      statusEl.textContent = 'Paste your Google Maps API key first.';
-      return;
-    }
-    statusEl.textContent = 'Testing key...';
-    const previous = state.googleMapsKey;
-    setGoogleMapsKey(key);
-    try {
-      const n = await testGoogleKey();
-      statusEl.textContent = n > 0
-        ? '✓ Key works. Tap Save Settings to use it.'
-        : 'Key answered but returned no addresses — check that Places API (New) is enabled.';
-    } catch (err) {
-      statusEl.textContent = `✗ Google refused the key: ${err?.message || 'network error'}`;
-    } finally {
-      setGoogleMapsKey(previous);
-    }
   });
 
   document.querySelectorAll('[data-edit-zone]').forEach((btn) => {
@@ -2848,16 +2922,7 @@ function initApp() {
         note: newNote,
         packages: editingPkgZones.length
       };
-      if (pick) {
-        Object.assign(item, {
-          lat: pick.lat,
-          lon: pick.lon,
-          geoPrecision: 'house',
-          addrCheck: 'ok',
-          addrSource: pick.source,
-          verifiedAddress: pick.matchedAddress
-        });
-      }
+      if (pick) applyLookupResult(item, pick);
       const { added, merged } = await addStopsWithDuplicateCheck([item]);
       if (added > 0 || merged > 0) {
         playFeedbackTone('add');
@@ -2914,25 +2979,16 @@ function initApp() {
 
   // Settings Modal Save & Close
   const settingsModal = document.getElementById('settings-modal');
+  document.getElementById('open-advanced-btn')?.addEventListener('click', openAdvancedModal);
+  document.getElementById('advanced-close-btn')?.addEventListener('click', () => document.getElementById('advanced-modal')?.classList.remove('open'));
+  document.getElementById('advanced-save-btn')?.addEventListener('click', saveAdvancedKeys);
   document.getElementById('settings-close-btn')?.addEventListener('click', () => settingsModal.classList.remove('open'));
   document.getElementById('settings-save-btn')?.addEventListener('click', () => {
-    state.navApp = document.getElementById('nav-app-select').value;
-    state.carrier = document.getElementById('carrier-select').value;
-    state.confirmWhenAdding = document.getElementById('confirm-add-toggle').checked;
-    state.optLockClosestFirst = document.getElementById('opt-closest-first-toggle').checked;
-    state.optGroupStreets = document.getElementById('opt-group-streets-toggle').checked;
-    state.optTighten = document.getElementById('opt-tighten-toggle').checked;
-    state.optStartFrom = document.getElementById('opt-start-select').value;
-    state.optRoundTrip = document.getElementById('opt-end-select').value === 'loop';
-    state.useDirectIntent = document.getElementById('direct-intent-toggle').checked;
-    state.geminiApiKey = document.getElementById('gemini-key-input').value.trim();
-    const newGoogleKey = document.getElementById('google-maps-key-input').value.trim();
-    const googleKeyAdded = newGoogleKey && newGoogleKey !== state.googleMapsKey;
-    state.googleMapsKey = newGoogleKey;
-    setGoogleMapsKey(state.googleMapsKey);
-    if (googleKeyAdded) {
-      // Re-check stops the free lookup couldn't confirm, now that Google can help
-      scheduleBackgroundGeocode(state.stops.filter((st) => !st.done && st.addrCheck !== 'ok'), { recheck: true });
+    const changed = readSettingsForm('settings');
+    if (changed.includes('lookupRangeMiles')) {
+      setLookupRangeMiles(state.lookupRangeMiles);
+      // A wider (or narrower) range can change which ⚠ stops are found: check those again
+      scheduleBackgroundGeocode(state.stops.filter((st) => !st.done && st.addrCheck === 'review'), { recheck: true });
     }
     saveState();
     renderAll();

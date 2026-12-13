@@ -18,10 +18,12 @@
 // ---------------------------------------------------------------------------------------------
 
 import { parseDisplayAddress, streetGroupKey, stripUnitDesignators } from './address-utils.js';
+import { haversineKm, fetchWithTimeout, US_STATE_ABBREV_BY_NAME } from './common.js';
 
 /* =============================== Public interface ===============================
  *
  *  setGoogleMapsKey(key)                     use (or stop using) Google
+ *  setLookupRangeMiles(miles)                how far from the driver a match may be (default 40)
  *  hasGoogleKey()                            → boolean
  *  lookupAddress(rawAddress, ctx)            → Result
  *  lookupAddresses([{ id, rawAddress }], ctx, onProgress, onResult) → Map(id → Result)
@@ -44,9 +46,14 @@ const PLACES_BASE = 'https://places.googleapis.com/v1';
 const PHOTON_TIMEOUT_MS = 2500;
 const NOMINATIM_TIMEOUT_MS = 3200;
 const NOMINATIM_GAP_MS = 1050; // Nominatim's usage policy: at most 1 request per second
-const MAX_KM_FROM_AREA = 60; // a "match" farther than this from where we are is the wrong town
+const GOOGLE_TIMEOUT_MS = 4000; // per Google request; slower = "not found" (stop becomes not verified)
+const KM_PER_MILE = 1.609344;
+// Lookup range (Settings, in miles): a match, or a Google suggestion, farther than this from the
+// driver (or the Route City's center when there's no GPS) is the wrong town and is dropped.
+let maxKmFromArea = 40 * KM_PER_MILE;
 
 let googleKey = '';
+let lastGoogleError = ''; // see googleProblem()
 let suggestSession = '';
 let nominatimChain = Promise.resolve();
 const areaCenterCache = new Map();
@@ -55,29 +62,16 @@ export function setGoogleMapsKey(key) {
   googleKey = String(key || '').trim();
 }
 
+export function setLookupRangeMiles(miles) {
+  const m = Number(miles);
+  if (Number.isFinite(m) && m > 0) maxKmFromArea = m * KM_PER_MILE;
+}
+
 export function hasGoogleKey() {
   return googleKey.length > 0;
 }
 
 /* ------------------------------- helpers ------------------------------- */
-
-async function fetchWithTimeout(url, options = {}, timeoutMs = 3200) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...options, signal: ctrl.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function haversineKm(lat1, lon1, lat2, lon2) {
-  const toRad = (d) => (d * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
 
 function houseDigits(value) {
   const m = String(value || '').match(/\d+/);
@@ -121,7 +115,7 @@ function isSameHouse(rawAddress, house, streetText, town = '') {
 
 function nearEnough(near, lat, lon) {
   if (!near || typeof near.lat !== 'number') return true;
-  return haversineKm(near.lat, near.lon, lat, lon) <= MAX_KM_FROM_AREA;
+  return haversineKm(near.lat, near.lon, lat, lon) <= maxKmFromArea;
 }
 
 function joinAddress(streetLine, unit, city, st, zip) {
@@ -196,8 +190,10 @@ function nominatimQueued(url) {
 async function viaNominatim(raw, want, text, near) {
   let url = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&countrycodes=us&limit=3&q=${encodeURIComponent(text)}`;
   if (near) {
-    const d = 0.4;
-    url += `&viewbox=${(near.lon - d).toFixed(4)},${(near.lat + d).toFixed(4)},${(near.lon + d).toFixed(4)},${(near.lat - d).toFixed(4)}&bounded=1`;
+    // Search box = the lookup range around the driver (degrees of latitude / longitude)
+    const dLat = maxKmFromArea / 111;
+    const dLon = dLat / Math.max(0.2, Math.cos((near.lat * Math.PI) / 180));
+    url += `&viewbox=${(near.lon - dLon).toFixed(4)},${(near.lat + dLat).toFixed(4)},${(near.lon + dLon).toFixed(4)},${(near.lat - dLat).toFixed(4)}&bounded=1`;
   }
   const arr = await nominatimQueued(url);
   if (!Array.isArray(arr)) return null;
@@ -220,8 +216,23 @@ async function viaNominatim(raw, want, text, near) {
   return null;
 }
 
+/**
+ * Every Google request goes through here, with a time limit, so a stalled request on weak
+ * signal can't hold up the address checks queued behind it. A timeout throws (callers treat
+ * it as "not found"); it is not a refusal, so it doesn't change googleProblem().
+ */
 async function placesFetch(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetchWithTimeout(url, init, GOOGLE_TIMEOUT_MS);
+  } catch (err) {
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+      const timeout = new Error('Google took too long to answer');
+      timeout.timeout = true;
+      throw timeout;
+    }
+    throw err;
+  }
   let data = null;
   try { data = await res.json(); } catch { data = null; }
   if (!res.ok) {
@@ -234,15 +245,13 @@ async function placesFetch(url, init) {
   return data;
 }
 
-const MAX_SUGGESTION_KM = 60; // suggestions farther from the driver than this are dropped
-
 async function googleAutocomplete(text, near, sessionToken, { addressesOnly = true } = {}) {
   const body = { input: text, includedRegionCodes: ['us'], languageCode: 'en' };
   if (sessionToken) body.sessionToken = sessionToken;
   if (near) {
     // Same request shape that worked in v1.24 (bias, not a hard restriction). Far-away
     // results ("7191 East Street, Tuba City") are dropped below using Google's own distance.
-    body.locationBias = { circle: { center: { latitude: near.lat, longitude: near.lon }, radius: 50000 } };
+    body.locationBias = { circle: { center: { latitude: near.lat, longitude: near.lon }, radius: Math.min(50000, Math.round(maxKmFromArea * 1000)) } }; // Google's limit is 50 km
     body.origin = { latitude: near.lat, longitude: near.lon };
   }
   const data = await placesFetch(`${PLACES_BASE}/places:autocomplete`, {
@@ -270,7 +279,7 @@ async function googleAutocomplete(text, near, sessionToken, { addressesOnly = tr
       km: typeof p.distanceMeters === 'number' ? p.distanceMeters / 1000 : null
     }))
     .filter((p) => !addressesOnly || /^\s*[NSEW]?\d/i.test(p.main)) // street addresses only
-    .filter((p) => !near || p.km === null || p.km <= MAX_SUGGESTION_KM); // near the driver only
+    .filter((p) => !near || p.km === null || p.km <= maxKmFromArea); // within the lookup range only
 }
 
 async function googleDetails(placeId, sessionToken) {
@@ -404,23 +413,12 @@ export async function testGoogleKey() {
 }
 
 /** Google's last refusal message (bad key, site not allowed, quota), or '' if the last call worked. */
-let lastGoogleError = '';
 export function googleProblem() {
   return lastGoogleError;
 }
 
 /* ------------------------------- public: position & area ------------------------------- */
 
-const US_STATE_ABBREV_BY_NAME = {
-  alabama: 'AL', alaska: 'AK', arizona: 'AZ', arkansas: 'AR', california: 'CA', colorado: 'CO', connecticut: 'CT',
-  delaware: 'DE', florida: 'FL', georgia: 'GA', hawaii: 'HI', idaho: 'ID', illinois: 'IL', indiana: 'IN', iowa: 'IA',
-  kansas: 'KS', kentucky: 'KY', louisiana: 'LA', maine: 'ME', maryland: 'MD', massachusetts: 'MA', michigan: 'MI',
-  minnesota: 'MN', mississippi: 'MS', missouri: 'MO', montana: 'MT', nebraska: 'NE', nevada: 'NV', 'new hampshire': 'NH',
-  'new jersey': 'NJ', 'new mexico': 'NM', 'new york': 'NY', 'north carolina': 'NC', 'north dakota': 'ND', ohio: 'OH',
-  oklahoma: 'OK', oregon: 'OR', pennsylvania: 'PA', 'rhode island': 'RI', 'south carolina': 'SC', 'south dakota': 'SD',
-  tennessee: 'TN', texas: 'TX', utah: 'UT', vermont: 'VT', virginia: 'VA', washington: 'WA', 'west virginia': 'WV',
-  wisconsin: 'WI', wyoming: 'WY', 'district of columbia': 'DC'
-};
 
 /** GPS: high accuracy first, then fast network location if the roof blocks satellites. */
 export async function getCurrentGPSPosition(timeoutMs = 4500) {
@@ -448,13 +446,12 @@ export async function getCurrentGPSPosition(timeoutMs = 4500) {
  */
 export async function detectArea(lat, lon) {
   const fromNominatim = async (zoom) => {
-    const res = await fetchWithTimeout(
-      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&zoom=${zoom}`,
-      { headers: { Accept: 'application/json' } },
-      3200
+    // Through the same 1-request-per-second line as the address lookups (Nominatim's usage policy)
+    const data = await nominatimQueued(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&zoom=${zoom}`
     );
-    if (!res.ok) return null;
-    const addr = (await res.json())?.address || {};
+    if (!data) return null;
+    const addr = data.address || {};
     const town = addr.city || addr.town || addr.village || addr.hamlet || '';
     const rawState = addr.state || '';
     const st = addr['ISO3166-2-lvl4']?.split('-')[1] || US_STATE_ABBREV_BY_NAME[rawState.toLowerCase()] || rawState;
@@ -486,19 +483,23 @@ export async function detectArea(lat, lon) {
   throw new Error('Could not detect the town from GPS.');
 }
 
-/** Center of the Route City area (cached), used to keep lookups near where we are. */
+/**
+ * Center of the Route City area, used to keep lookups near where we are. Cached; a failed
+ * lookup is remembered for a few minutes too, so a batch of stops doesn't ask again for every
+ * stop (each ask waits in Nominatim's 1-per-second line).
+ */
+const AREA_CENTER_RETRY_MS = 5 * 60 * 1000;
 export async function areaCenter(areaLabel) {
   const hint = areaHint(areaLabel);
   if (!hint.includes(',')) return null; // no town in it (just a state): its center is no help
   const key = hint.toLowerCase();
-  if (areaCenterCache.has(key)) return areaCenterCache.get(key);
+  const cached = areaCenterCache.get(key);
+  if (cached && (cached.center || Date.now() < cached.retryAt)) return cached.center;
   const result = await nominatimQueued(
     `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(hint)}&countrycodes=us&limit=1`
   );
   const center = Array.isArray(result) && result[0] ? { lat: parseFloat(result[0].lat), lon: parseFloat(result[0].lon) } : null;
-  if (center && Number.isFinite(center.lat)) {
-    areaCenterCache.set(key, center);
-    return center;
-  }
-  return null;
+  const found = center && Number.isFinite(center.lat) ? center : null;
+  areaCenterCache.set(key, { center: found, retryAt: Date.now() + AREA_CENTER_RETRY_MS });
+  return found;
 }
