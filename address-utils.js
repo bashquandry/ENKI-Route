@@ -1,6 +1,8 @@
 // Address text helpers: voice/typed line parsing, HUD display parts, duplicate detection,
 // per-package car zones, navigation links (Maps / Waze / Batch) and manifest/OCR text parsing.
 
+import { haversineKm, US_STATE_CODES } from './common.js';
+
 const STREET_SUFFIXES = new Set([
   'ST', 'STREET', 'AVE', 'AV', 'AVENUE', 'RD', 'ROAD', 'DR', 'DRIVE',
   'LN', 'LANE', 'CT', 'COURT', 'PL', 'PLACE', 'BLVD', 'BOULEVARD',
@@ -35,12 +37,6 @@ export function stripUnitDesignators(address) {
     .trim();
 }
 
-const US_STATES = new Set([
-  'AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA',
-  'KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ',
-  'NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT',
-  'VA','WA','WV','WI','WY','DC'
-]);
 
 /**
  * Parse a raw spoken or typed line, extracting optional car zone tags and notes.
@@ -457,7 +453,7 @@ export function extractAddressesFromOCRText(ocrText) {
   const isCityStateZipLine = (line) => {
     const m = line.trim().match(/^([A-Za-z][A-Za-z.\s-]{1,25}?)[,\s]+([A-Z]{2})(?:\s+(\d{5}(?:-\d{4})?))?$/);
     if (!m) return false;
-    return US_STATES.has(m[2].toUpperCase());
+    return US_STATE_CODES.has(m[2].toUpperCase());
   };
 
   const isUnitLine = (line) => {
@@ -532,12 +528,7 @@ export function buildCoordsNavUrl(coords, options = {}) {
    DUPLICATE STOPS (checked before optimizing)
    ========================================== */
 function metersBetween(a, b) {
-  const R = 6371000;
-  const toRad = (d) => (d * Math.PI) / 180;
-  const dLat = toRad(b.lat - a.lat);
-  const dLon = toRad(b.lon - a.lon);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
+  return haversineKm(a.lat, a.lon, b.lat, b.lon) * 1000;
 }
 
 /**

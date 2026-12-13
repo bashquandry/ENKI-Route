@@ -2,6 +2,7 @@
 // Photo OCR scanner (Tesseract.js, or Gemini with the driver's key) — Scan tab is turned off (see TODO.md).
 
 import { extractAddressesFromOCRText, parseVoiceOrRawLine } from './address-utils.js';
+import { fetchWithTimeout } from './common.js';
 
 let tesseractWorkerPromise = null;
 
@@ -183,6 +184,28 @@ Include apartment/suite/unit in rawAddress if visible, and city/state/zip ONLY i
   }
 
   throw lastErr || new Error('AI Vision scan failed.');
+}
+
+/**
+ * Check a Gemini key with a free request (the list of models). Resolves when the key works;
+ * throws with Google's message when it is refused (err.refused = true) or the network fails.
+ */
+export async function testGeminiKey(apiKey) {
+  const res = await fetchWithTimeout(
+    `https://generativelanguage.googleapis.com/v1beta/models?pageSize=1&key=${encodeURIComponent(apiKey)}`,
+    {},
+    6000
+  );
+  if (res.ok) return true;
+  let message = `HTTP ${res.status}`;
+  try {
+    message = (await res.json())?.error?.message || message;
+  } catch {
+    // keep the status code
+  }
+  const err = new Error(message);
+  err.refused = true;
+  throw err;
 }
 
 /**

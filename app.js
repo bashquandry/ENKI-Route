@@ -19,7 +19,8 @@ import {
 import {
   scanPhotosForAddresses,
   VoiceStopLoader,
-  playFeedbackTone
+  playFeedbackTone,
+  testGeminiKey
 } from './scanner.js';
 
 // Route optimization module: stops + settings in, ordered stops out. No lookups inside.
@@ -36,6 +37,8 @@ import {
   addressIdentity,
   testGoogleKey,
   googleProblem,
+  setLookupRangeMiles,
+  areaHint,
   getCurrentGPSPosition,
   detectArea
 } from './address-lookup.js';
@@ -79,7 +82,60 @@ const MOON_SVG = `<svg class="icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0
 const BOX_SVG = `<svg viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path><path d="m3.3 7 8.7 5 8.7-5"></path><path d="M12 22V12"></path></svg>`;
 const GRIP_SVG = `<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><circle cx="5" cy="3.5" r="1.3"/><circle cx="11" cy="3.5" r="1.3"/><circle cx="5" cy="8" r="1.3"/><circle cx="11" cy="8" r="1.3"/><circle cx="5" cy="12.5" r="1.3"/><circle cx="11" cy="12.5" r="1.3"/></svg>`;
 
-// App State
+/* ==========================================
+   SETTINGS — every setting in one table: its default, which saved values are accepted, and the
+   form field that edits it (on the Settings screen, or the Advanced screen for API keys).
+   Loading, saving, both screens and backups all read this table: a new setting is one line
+   here plus its field in index.html.
+   ========================================== */
+const isBool = (v) => typeof v === 'boolean';
+const isString = (v) => typeof v === 'string';
+const SETTINGS = [
+  { key: 'theme', def: 'night', ok: (v) => v === 'day' || v === 'night' }, // the header's sun/moon button
+  { key: 'navApp', def: 'google', ok: (v) => v === 'google' || v === 'waze', field: 'nav-app-select' },
+  { key: 'carrier', def: 'UPS', ok: isString, field: 'carrier-select' },
+  { key: 'confirmWhenAdding', def: true, ok: isBool, field: 'confirm-add-toggle' },
+  { key: 'optLockClosestFirst', def: true, ok: isBool, field: 'opt-closest-first-toggle' },
+  { key: 'optGroupStreets', def: true, ok: isBool, field: 'opt-group-streets-toggle' },
+  { key: 'optTighten', def: true, ok: isBool, field: 'opt-tighten-toggle' },
+  { key: 'optStartFrom', def: 'gps', ok: (v) => v === 'gps' || v === 'first', field: 'opt-start-select' },
+  { key: 'optRoundTrip', def: false, ok: isBool, field: 'opt-end-select', toField: (v) => (v ? 'loop' : 'open'), fromField: (v) => v === 'loop' },
+  { key: 'useDirectIntent', def: false, ok: isBool, field: 'direct-intent-toggle' },
+  { key: 'lookupRangeMiles', def: 40, ok: (v) => Number.isFinite(v) && v >= 1 && v <= 200, field: 'lookup-range-input', fromField: (v) => Math.round(Number(v)) },
+  // API keys: on the Advanced screen; stay on the phone, never in backup files
+  { key: 'googleMapsKey', def: '', ok: isString, field: 'google-maps-key-input', screen: 'advanced', secret: true, fromField: (v) => v.trim() },
+  { key: 'geminiApiKey', def: '', ok: isString, field: 'gemini-key-input', screen: 'advanced', secret: true, fromField: (v) => v.trim() }
+];
+
+/** Put the saved settings into one screen's fields ('settings' or 'advanced'). */
+function fillSettingsForm(screen) {
+  for (const s of SETTINGS) {
+    if (!s.field || (s.screen || 'settings') !== screen) continue;
+    const el = document.getElementById(s.field);
+    if (!el) continue;
+    const v = s.toField ? s.toField(state[s.key]) : state[s.key];
+    if (el.type === 'checkbox') el.checked = Boolean(v);
+    else el.value = String(v ?? '');
+  }
+}
+
+/** Read one screen's fields into the settings. A value that isn't allowed keeps the old one. Returns the keys that changed. */
+function readSettingsForm(screen) {
+  const changed = [];
+  for (const s of SETTINGS) {
+    if (!s.field || (s.screen || 'settings') !== screen) continue;
+    const el = document.getElementById(s.field);
+    if (!el) continue;
+    const raw = el.type === 'checkbox' ? el.checked : el.value;
+    const v = s.fromField ? s.fromField(raw) : raw;
+    if (!s.ok(v) || v === state[s.key]) continue;
+    state[s.key] = v;
+    changed.push(s.key);
+  }
+  return changed;
+}
+
+// App State (settings come from the table above)
 const state = {
   stops: [],
   shiftLogs: [],
@@ -88,18 +144,7 @@ const state = {
   areaLabel: '',
   gpsCoords: null,
   returnHub: null, // { lat, lon, savedAt } when "Return here" is on
-  theme: 'night',
-  navApp: 'google',
-  carrier: 'UPS',
-  confirmWhenAdding: true,
-  optLockClosestFirst: true,
-  optGroupStreets: true,
-  optTighten: true,
-  optStartFrom: 'gps',
-  optRoundTrip: false,
-  useDirectIntent: false,
-  geminiApiKey: '',
-  googleMapsKey: '',
+  ...Object.fromEntries(SETTINGS.map((s) => [s.key, s.def])),
   currentView: 'drive'
 };
 
@@ -207,18 +252,9 @@ function loadState() {
     if (saved.returnHub && typeof saved.returnHub.lat === 'number' && typeof saved.returnHub.lon === 'number') {
       state.returnHub = saved.returnHub;
     }
-    if (saved.theme === 'day' || saved.theme === 'night') state.theme = saved.theme;
-    if (saved.navApp === 'google' || saved.navApp === 'waze') state.navApp = saved.navApp;
-    if (typeof saved.carrier === 'string') state.carrier = saved.carrier;
-    if (typeof saved.confirmWhenAdding === 'boolean') state.confirmWhenAdding = saved.confirmWhenAdding;
-    if (typeof saved.optLockClosestFirst === 'boolean') state.optLockClosestFirst = saved.optLockClosestFirst;
-    if (typeof saved.optGroupStreets === 'boolean') state.optGroupStreets = saved.optGroupStreets;
-    if (typeof saved.optTighten === 'boolean') state.optTighten = saved.optTighten;
-    if (saved.optStartFrom === 'gps' || saved.optStartFrom === 'first') state.optStartFrom = saved.optStartFrom;
-    if (typeof saved.optRoundTrip === 'boolean') state.optRoundTrip = saved.optRoundTrip;
-    if (typeof saved.useDirectIntent === 'boolean') state.useDirectIntent = saved.useDirectIntent;
-    if (typeof saved.geminiApiKey === 'string') state.geminiApiKey = saved.geminiApiKey;
-    if (typeof saved.googleMapsKey === 'string') state.googleMapsKey = saved.googleMapsKey;
+    for (const setting of SETTINGS) {
+      if (setting.ok(saved[setting.key])) state[setting.key] = saved[setting.key];
+    }
   } catch {
     // ignore corrupt storage
   }
@@ -274,18 +310,7 @@ function saveState() {
         areaLabel: state.areaLabel,
         gpsCoords: state.gpsCoords,
         returnHub: state.returnHub,
-        theme: state.theme,
-        navApp: state.navApp,
-        carrier: state.carrier,
-        confirmWhenAdding: state.confirmWhenAdding,
-        optLockClosestFirst: state.optLockClosestFirst,
-        optGroupStreets: state.optGroupStreets,
-        optTighten: state.optTighten,
-        optStartFrom: state.optStartFrom,
-        optRoundTrip: state.optRoundTrip,
-        useDirectIntent: state.useDirectIntent,
-        geminiApiKey: state.geminiApiKey,
-        googleMapsKey: state.googleMapsKey
+        ...Object.fromEntries(SETTINGS.map((setting) => [setting.key, state[setting.key]]))
       })
     );
     setSaveWarning(null);
@@ -587,9 +612,14 @@ function applyManualLocation(stop, lat, lon) {
   applyLookupResult(stop, { verified: true, lat, lon, matchedAddress: '', source: 'manual' });
 }
 
+// Locations the driver set by hand (Place on Map, a picked Google suggestion) or demo stops:
+// never replaced by an automatic re-check.
+const HAND_SET_SOURCES = new Set(['manual', 'google-pick', 'demo']);
+
 /**
  * Verify stops through the lookup module. Not-yet-checked stops are looked up; stops already
- * marked "not verified" only when `recheck` is set (e.g. a Google key was just added).
+ * marked "not verified" only when `recheck` is set (e.g. a Google key was just added); every
+ * stop except hand-set ones when `recheckAll` is set (the Route City changed).
  *
  * ONE CHECK AT A TIME: every caller (background, Optimize, the map button) goes through this
  * queue, so the same stop is never looked up twice at once. A later caller waits for the
@@ -615,10 +645,12 @@ function verifyStops(stops, options = {}) {
 }
 
 /** The actual check. Only verifyStops' queue calls this. */
-async function checkStopsNow(stops, { recheck = false, onProgress } = {}) {
+async function checkStopsNow(stops, { recheck = false, recheckAll = false, onProgress } = {}) {
   const targets = (stops || []).filter(
     (s) => s && !s.done && s.rawAddress && state.stops.includes(s)
-      && (s.addrCheck === undefined || (recheck && s.addrCheck === 'review'))
+      && (s.addrCheck === undefined
+        || (recheck && s.addrCheck === 'review')
+        || (recheckAll && !HAND_SET_SOURCES.has(s.addrSource)))
   );
   if (targets.length === 0) return 0;
   const asked = new Map(targets.map((s) => [s.id, s.rawAddress]));
@@ -675,8 +707,8 @@ function scheduleCheckRender() {
 }
 
 /** Verify in the background (after adding/editing stops, on start-up, after adding a key). */
-function scheduleBackgroundGeocode(targetStops, { recheck = false } = {}) {
-  return verifyStops(targetStops, { recheck }).then((n) => {
+function scheduleBackgroundGeocode(targetStops, { recheck = false, recheckAll = false } = {}) {
+  return verifyStops(targetStops, { recheck, recheckAll }).then((n) => {
     if (n > 0) {
       saveState();
       renderAll();
@@ -684,6 +716,25 @@ function scheduleBackgroundGeocode(targetStops, { recheck = false } = {}) {
     }
     return n;
   });
+}
+
+/**
+ * Set the Route City (typed in its box, or from the GPS button). When it really changes (the town
+ * or state the lookups use), every stop that isn't delivered is checked again, except stops placed
+ * by hand or picked from Google: a wrong city can make good-looking matches wrong too.
+ * Returns true when stops are being re-checked.
+ */
+function setRouteCity(label) {
+  const next = String(label || '').trim();
+  const changed = areaHint(next).toLowerCase() !== areaHint(state.areaLabel).toLowerCase();
+  state.areaLabel = next;
+  saveState();
+  renderAll();
+  if (!changed) return false;
+  const toCheck = state.stops.filter((s) => !s.done && !HAND_SET_SOURCES.has(s.addrSource));
+  if (toCheck.length === 0) return false;
+  scheduleBackgroundGeocode(toCheck, { recheckAll: true });
+  return true;
 }
 
 /**
@@ -833,19 +884,31 @@ function totalPackageCount(stops) {
  * Runs automatically when a new route starts; failures stay silent
  * (the target button next to City/ZIP is the manual fallback).
  */
+/**
+ * Read GPS (kept as the last known position) and, when asked, the Route City for that spot.
+ * Throws when GPS can't be read. `area` is '' when the town couldn't be worked out (e.g. offline).
+ */
+async function readGps({ timeoutMs, withArea = false } = {}) {
+  const pos = await getCurrentGPSPosition(timeoutMs);
+  state.gpsCoords = { lat: pos.lat, lon: pos.lon };
+  let area = '';
+  if (withArea) {
+    try {
+      area = await detectArea(pos.lat, pos.lon);
+    } catch {
+      // no town: the caller keeps the Route City it had
+    }
+  }
+  return { pos, area };
+}
+
 let autoLocateInFlight = false;
 async function autoDetectLocation() {
   if (autoLocateInFlight) return;
   autoLocateInFlight = true;
   try {
-    const pos = await getCurrentGPSPosition(6000);
-    state.gpsCoords = { lat: pos.lat, lon: pos.lon };
-    try {
-      const label = await detectArea(pos.lat, pos.lon);
-      if (label) state.areaLabel = label;
-    } catch {
-      // keep the previous area label if the lookup fails (e.g. offline)
-    }
+    const { area } = await readGps({ timeoutMs: 6000, withArea: true });
+    if (area) setRouteCity(area);
     saveState();
     renderAll();
     if (state.areaLabel) showToast(`Location updated: ${state.areaLabel}`);
@@ -1601,20 +1664,6 @@ function renderPlacingBar(stop) {
 
 function initOrUpdateMap() {
   const mapEl = document.getElementById('route-map');
-  if (!mapEl || !window.L) return;
-
-  if (!leafletMap) {
-    leafletMap = window.L.map(mapEl, { zoomControl: true }).setView([39.8283, -98.5795], 4);
-    window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      maxZoom: 19,
-      attribution: '&copy; OpenStreetMap'
-    }).addTo(leafletMap);
-    leafletLayerGroup = window.L.layerGroup().addTo(leafletMap);
-  }
-
-  leafletMap.invalidateSize();
-  leafletLayerGroup.clearLayers();
-
   const pending = state.stops.filter((s) => !s.done);
   const done = state.stops.filter((s) => s.done);
   const allOrdered = [...pending, ...done];
@@ -1627,6 +1676,20 @@ function initOrUpdateMap() {
       ? 'Route Preview · No stops'
       : `Route Preview · ${verifiedCount}/${allOrdered.length} on map${unverifiedCount ? ` · ⚠ ${unverifiedCount} not verified` : ''}${addressCheckProgress ? ' · checking addresses…' : ''}`;
   }
+
+  if (!mapEl || !window.L) return; // map library not loaded (e.g. first open with no signal)
+
+  if (!leafletMap) {
+    leafletMap = window.L.map(mapEl, { zoomControl: true }).setView([39.8283, -98.5795], 4);
+    window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(leafletMap);
+    leafletLayerGroup = window.L.layerGroup().addTo(leafletMap);
+  }
+
+  leafletMap.invalidateSize();
+  leafletLayerGroup.clearLayers();
 
   const boundsPoints = [];
   const routeLineCoords = [];
@@ -2037,8 +2100,9 @@ function downloadBackup() {
     showToast('Could not read saved data for backup');
     return;
   }
-  delete savedState.geminiApiKey;
-  delete savedState.googleMapsKey;
+  for (const setting of SETTINGS) {
+    if (setting.secret) delete savedState[setting.key]; // API keys never go into backup files
+  }
 
   const now = Date.now();
   const backup = {
@@ -2098,7 +2162,9 @@ async function restoreFromBackupFile(file) {
   });
   if (!ok) return;
 
-  const restoredState = { ...backup.state, geminiApiKey: state.geminiApiKey || '', googleMapsKey: state.googleMapsKey || '' };
+  // The phone's own API keys stay as they are (backups never hold them)
+  const keptKeys = Object.fromEntries(SETTINGS.filter((setting) => setting.secret).map((setting) => [setting.key, state[setting.key]]));
+  const restoredState = { ...backup.state, ...keptKeys };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(restoredState));
     localStorage.setItem(LOGS_KEY, JSON.stringify(backup.logs));
@@ -2151,7 +2217,7 @@ function resetAddressAssist(stop, { autoSuggest = false } = {}) {
   const placeBtn = document.getElementById('edit-place-on-map-btn');
   if (placeBtn) placeBtn.hidden = !stop || stop.done;
   if (stop?.addrCheck === 'ok') {
-    const by = { google: ' by Google', manual: ' (placed on map)', demo: ' (demo stop)' }[stop.addrSource] || '';
+    const by = { google: ' by Google', 'google-pick': ' (picked from Google)', manual: ' (placed on map)', demo: ' (demo stop)' }[stop.addrSource] || '';
     setAddrStatus(`✓ Address verified${by}`, 'ok');
   } else if (stop?.addrCheck === 'review') {
     setAddrStatus(
@@ -2218,7 +2284,7 @@ async function pickAddrSuggestion(suggestion) {
     return;
   }
   input.value = result.matchedAddress;
-  addrPick = result;
+  addrPick = { ...result, source: 'google-pick' }; // picked by the driver: kept on Route City re-checks
   hideAddrSuggestions();
   setAddrStatus('✓ Address verified by Google', 'ok');
 }
@@ -2338,19 +2404,89 @@ function closeEditModal(shouldResumeVoice = false) {
   }
 }
 
+/* ==========================================
+   API KEYS: status on Settings, the keys themselves on the Advanced screen
+   Each key that is set is checked when the app opens and when it's saved. No key = no line.
+   ========================================== */
+const KEY_CHECKS = {
+  googleMapsKey: {
+    label: 'Google Maps key',
+    test: async () => {
+      const n = await testGoogleKey();
+      if (n === 0) throw Object.assign(new Error('answered with no addresses — is Places API (New) enabled?'), { refused: true });
+    }
+  },
+  geminiApiKey: { label: 'Gemini key', test: () => testGeminiKey(state.geminiApiKey) }
+};
+// { [key]: { state: 'checking' | 'ok' | 'bad' | 'unknown', message } }
+const keyStatus = {};
+
+async function checkApiKey(key) {
+  if (!state[key]) {
+    delete keyStatus[key];
+    renderKeyStatus();
+    return;
+  }
+  keyStatus[key] = { state: 'checking', message: '' };
+  renderKeyStatus();
+  try {
+    await KEY_CHECKS[key].test();
+    keyStatus[key] = { state: 'ok', message: '' };
+  } catch (err) {
+    // Refused by Google (bad key, wrong site, API off, quota) vs. no answer (offline, slow)
+    const refused = Boolean(err?.refused || err?.status);
+    keyStatus[key] = { state: refused ? 'bad' : 'unknown', message: refused ? (err?.message || '') : 'no connection' };
+  }
+  renderKeyStatus();
+}
+
+function checkAllApiKeys() {
+  for (const key of Object.keys(KEY_CHECKS)) checkApiKey(key);
+}
+
+function renderKeyStatus() {
+  const list = document.getElementById('key-status-list');
+  if (!list) return;
+  const lines = Object.keys(KEY_CHECKS)
+    .filter((key) => state[key])
+    .map((key) => {
+      const st = keyStatus[key] || { state: 'checking' };
+      const text = {
+        checking: 'checking…',
+        ok: '✓ working',
+        bad: `✗ not working — ${st.message}`,
+        unknown: `couldn't check (${st.message})`
+      }[st.state];
+      return `<div class="key-status key-status-${st.state}"><span class="key-status-name">${escapeHtml(KEY_CHECKS[key].label)}:</span> ${escapeHtml(text)}</div>`;
+    });
+  list.hidden = lines.length === 0;
+  list.innerHTML = lines.join('');
+}
+
+function openAdvancedModal() {
+  fillSettingsForm('advanced');
+  document.getElementById('advanced-modal')?.classList.add('open');
+}
+
+function saveAdvancedKeys() {
+  const changed = readSettingsForm('advanced');
+  if (changed.includes('googleMapsKey')) {
+    setGoogleMapsKey(state.googleMapsKey);
+    if (state.googleMapsKey) {
+      // Re-check stops the free lookup couldn't confirm, now that Google can help
+      scheduleBackgroundGeocode(state.stops.filter((st) => !st.done && st.addrCheck !== 'ok'), { recheck: true });
+    }
+  }
+  saveState();
+  for (const key of changed) checkApiKey(key);
+  document.getElementById('advanced-modal')?.classList.remove('open');
+  showToast(changed.length ? 'Keys saved' : 'No changes');
+}
+
 function openSettingsModal() {
   const settingsModal = document.getElementById('settings-modal');
-  document.getElementById('nav-app-select').value = state.navApp || 'google';
-  document.getElementById('carrier-select').value = state.carrier || 'UPS';
-  document.getElementById('confirm-add-toggle').checked = state.confirmWhenAdding;
-  document.getElementById('opt-closest-first-toggle').checked = state.optLockClosestFirst;
-  document.getElementById('opt-group-streets-toggle').checked = state.optGroupStreets;
-  document.getElementById('opt-tighten-toggle').checked = state.optTighten;
-  document.getElementById('opt-start-select').value = state.optStartFrom || 'gps';
-  document.getElementById('opt-end-select').value = state.optRoundTrip ? 'loop' : 'open';
-  document.getElementById('direct-intent-toggle').checked = state.useDirectIntent;
-  document.getElementById('gemini-key-input').value = state.geminiApiKey;
-  document.getElementById('google-maps-key-input').value = state.googleMapsKey;
+  fillSettingsForm('settings');
+  renderKeyStatus();
 
   const qrBody = document.getElementById('phone-qr-body');
   if (qrBody) {
@@ -2378,6 +2514,8 @@ function initApp() {
   if (settingsVersion) settingsVersion.textContent = `ENKI Route v${APP_VERSION}`;
   loadState();
   setGoogleMapsKey(state.googleMapsKey);
+  setLookupRangeMiles(state.lookupRangeMiles);
+  checkAllApiKeys();
   // Stops saved before v1.24 (or added offline) haven't been checked yet: check them quietly.
   setTimeout(() => scheduleBackgroundGeocode(state.stops), 1500);
   applyTheme();
@@ -2415,11 +2553,7 @@ function initApp() {
   // Area Input & Detect GPS
   const areaInput = document.getElementById('area-input');
   areaInput?.addEventListener('change', () => {
-    state.areaLabel = areaInput.value.trim();
-    saveState();
-    renderAll();
-    // A corrected Route City can fix stops that failed with the old one: re-check ⚠ stops too
-    scheduleBackgroundGeocode(state.stops, { recheck: true });
+    if (setRouteCity(areaInput.value)) showToast('Route City changed — checking all stops again');
   });
 
   const detectGpsBtn = document.getElementById('detect-gps-btn');
@@ -2427,13 +2561,10 @@ function initApp() {
     detectGpsBtn.classList.add('locating');
     detectGpsBtn.disabled = true;
     try {
-      const pos = await getCurrentGPSPosition();
-      state.gpsCoords = { lat: pos.lat, lon: pos.lon };
-      const label = await detectArea(pos.lat, pos.lon);
-      state.areaLabel = label;
-      saveState();
-      renderAll();
-      showToast(`Area set: ${label}`);
+      const { area: label } = await readGps({ withArea: true });
+      if (!label) throw new Error('Could not detect the town from GPS.');
+      const rechecking = setRouteCity(label);
+      showToast(rechecking ? `Route City set: ${label} — checking all stops again` : `Route City: ${label}`);
     } catch (err) {
       showToast(err?.message || 'Could not detect GPS. Enter City/ZIP manually.');
     } finally {
@@ -2456,9 +2587,8 @@ function initApp() {
     hubToggle.disabled = true;
     if (hubStatus) hubStatus.textContent = 'Reading GPS...';
     try {
-      const pos = await getCurrentGPSPosition(8000);
+      const { pos } = await readGps({ timeoutMs: 8000 });
       state.returnHub = { lat: pos.lat, lon: pos.lon, savedAt: Date.now() };
-      state.gpsCoords = { lat: pos.lat, lon: pos.lon };
       saveState();
       showToast('Return hub saved at your current location');
     } catch {
@@ -2681,16 +2811,8 @@ function initApp() {
       if (state.optStartFrom === 'gps') {
         try {
           if (optStatus) optStatus.textContent = 'Reading GPS...';
-          const gps = await getCurrentGPSPosition(4500);
-          state.gpsCoords = { lat: gps.lat, lon: gps.lon };
-          if (!state.areaLabel) {
-            try {
-              const detected = await detectArea(gps.lat, gps.lon);
-              if (detected) state.areaLabel = detected;
-            } catch {
-              // ignore reverse lookup error
-            }
-          }
+          const { area } = await readGps({ timeoutMs: 4500, withArea: !state.areaLabel });
+          if (area && !state.areaLabel) state.areaLabel = area;
         } catch {
           gpsWarning = state.gpsCoords?.lat
             ? ' (live GPS timed out — used last GPS)'
@@ -2766,28 +2888,6 @@ function initApp() {
       setAddrStatus('');
     }
     requestAddrSuggestions(e.target.value);
-  });
-
-  document.getElementById('google-key-test-btn')?.addEventListener('click', async () => {
-    const statusEl = document.getElementById('google-key-status');
-    const key = document.getElementById('google-maps-key-input').value.trim();
-    if (!key) {
-      statusEl.textContent = 'Paste your Google Maps API key first.';
-      return;
-    }
-    statusEl.textContent = 'Testing key...';
-    const previous = state.googleMapsKey;
-    setGoogleMapsKey(key);
-    try {
-      const n = await testGoogleKey();
-      statusEl.textContent = n > 0
-        ? '✓ Key works. Tap Save Settings to use it.'
-        : 'Key answered but returned no addresses — check that Places API (New) is enabled.';
-    } catch (err) {
-      statusEl.textContent = `✗ Google refused the key: ${err?.message || 'network error'}`;
-    } finally {
-      setGoogleMapsKey(previous);
-    }
   });
 
   document.querySelectorAll('[data-edit-zone]').forEach((btn) => {
@@ -2880,25 +2980,16 @@ function initApp() {
 
   // Settings Modal Save & Close
   const settingsModal = document.getElementById('settings-modal');
+  document.getElementById('open-advanced-btn')?.addEventListener('click', openAdvancedModal);
+  document.getElementById('advanced-close-btn')?.addEventListener('click', () => document.getElementById('advanced-modal')?.classList.remove('open'));
+  document.getElementById('advanced-save-btn')?.addEventListener('click', saveAdvancedKeys);
   document.getElementById('settings-close-btn')?.addEventListener('click', () => settingsModal.classList.remove('open'));
   document.getElementById('settings-save-btn')?.addEventListener('click', () => {
-    state.navApp = document.getElementById('nav-app-select').value;
-    state.carrier = document.getElementById('carrier-select').value;
-    state.confirmWhenAdding = document.getElementById('confirm-add-toggle').checked;
-    state.optLockClosestFirst = document.getElementById('opt-closest-first-toggle').checked;
-    state.optGroupStreets = document.getElementById('opt-group-streets-toggle').checked;
-    state.optTighten = document.getElementById('opt-tighten-toggle').checked;
-    state.optStartFrom = document.getElementById('opt-start-select').value;
-    state.optRoundTrip = document.getElementById('opt-end-select').value === 'loop';
-    state.useDirectIntent = document.getElementById('direct-intent-toggle').checked;
-    state.geminiApiKey = document.getElementById('gemini-key-input').value.trim();
-    const newGoogleKey = document.getElementById('google-maps-key-input').value.trim();
-    const googleKeyAdded = newGoogleKey && newGoogleKey !== state.googleMapsKey;
-    state.googleMapsKey = newGoogleKey;
-    setGoogleMapsKey(state.googleMapsKey);
-    if (googleKeyAdded) {
-      // Re-check stops the free lookup couldn't confirm, now that Google can help
-      scheduleBackgroundGeocode(state.stops.filter((st) => !st.done && st.addrCheck !== 'ok'), { recheck: true });
+    const changed = readSettingsForm('settings');
+    if (changed.includes('lookupRangeMiles')) {
+      setLookupRangeMiles(state.lookupRangeMiles);
+      // A wider (or narrower) range can change which ⚠ stops are found: check those again
+      scheduleBackgroundGeocode(state.stops.filter((st) => !st.done && st.addrCheck === 'review'), { recheck: true });
     }
     saveState();
     renderAll();

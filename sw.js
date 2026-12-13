@@ -3,6 +3,7 @@ const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
+  './common.js',
   './address-utils.js',
   './optimizer.js',
   './address-lookup.js',

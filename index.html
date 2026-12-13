@@ -395,6 +395,12 @@
           </div>
 
           <div class="field-group">
+            <label class="field-label" for="lookup-range-input">Address Search Range (miles)</label>
+            <input id="lookup-range-input" class="text-input" type="number" inputmode="numeric" min="1" max="200" step="1" />
+            <p class="helper-hint field-hint">An address found farther than this from you (or from the Route City) counts as the wrong town.</p>
+          </div>
+
+          <div class="field-group">
             <label class="field-label" for="opt-end-select">Route Ending</label>
             <select id="opt-end-select" class="select-input">
               <option value="open">Finish at Last Stop (Open-ended)</option>
@@ -412,19 +418,8 @@
             <input id="direct-intent-toggle" type="checkbox" />
           </label>
 
-          <div class="field-group">
-            <label class="field-label" for="google-maps-key-input">Google Maps API Key (address check &amp; suggestions)</label>
-            <div class="key-row">
-              <input id="google-maps-key-input" class="text-input key-input" type="text" placeholder="AIza... (optional)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" />
-              <button id="google-key-test-btn" class="btn" type="button">Test</button>
-            </div>
-            <p id="google-key-status" class="helper-hint" style="margin:4px 0 0;">Addresses are checked free first; Google is only asked when the free lookup can't confirm one. Needs Places API (New) enabled on the key.</p>
-          </div>
-
-          <div class="field-group">
-            <label class="field-label" for="gemini-key-input">Gemini API Key (Optional AI Scan)</label>
-            <input id="gemini-key-input" class="text-input key-input" type="text" placeholder="AIza... (optional)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" />
-          </div>
+          <!-- API key status (only for keys that are set); the keys themselves are on the Advanced screen -->
+          <div id="key-status-list" class="key-status-list" hidden></div>
 
           <button id="load-demo-btn" class="btn" style="width:100%;" type="button">Load Demo Stops</button>
 
@@ -443,14 +438,49 @@
           </div>
           <input id="restore-file-input" type="file" accept=".json,application/json" hidden />
           <div id="backup-status" class="backup-status">No backup yet</div>
-          <p class="helper-hint" style="margin:0;">Back Up downloads your route, shift history and settings as one file (your Gemini and Google keys are not included). Restore loads that file back.</p>
+          <p class="helper-hint">Back Up downloads your route, shift history and settings as one file (your Gemini and Google keys are not included). Restore loads that file back.</p>
 
           <div id="settings-version" class="app-version settings-version"></div>
         </div>
+
+        <button id="open-advanced-btn" class="text-action-btn advanced-link" type="button">Advanced ›</button>
       </div>
 
       <div class="settings-floating-footer">
         <button id="settings-save-btn" class="btn btn-primary" style="width:100%;" type="button">Save Settings</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Advanced: API keys (opened from the bottom of Settings) -->
+  <div id="advanced-modal" class="modal-backdrop">
+    <div class="modal-box settings-shell">
+      <div class="settings-top-bar">
+        <h3>Advanced</h3>
+        <button id="advanced-close-btn" class="icon-btn" type="button">✕</button>
+      </div>
+
+      <div class="settings-scroll-body">
+        <div class="settings-section">
+          <span class="section-label">API Keys</span>
+
+          <div class="field-group">
+            <label class="field-label" for="google-maps-key-input">Google Maps API Key (address check &amp; suggestions)</label>
+            <input id="google-maps-key-input" class="text-input key-input" type="text" placeholder="AIza... (optional)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" />
+            <p class="helper-hint field-hint">Addresses are checked free first; Google is only asked when the free lookup can't confirm one. Needs Places API (New) enabled on the key.</p>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="gemini-key-input">Gemini API Key (AI label scan)</label>
+            <input id="gemini-key-input" class="text-input key-input" type="text" placeholder="AIza... (optional)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-form-type="other" />
+          </div>
+
+          <p class="helper-hint">Keys stay on this phone and are never put in backup files. Each key is checked when you save it and every time the app opens; the result shows in Settings.</p>
+        </div>
+      </div>
+
+      <div class="settings-floating-footer">
+        <button id="advanced-save-btn" class="btn btn-primary full-width" type="button">Save Keys</button>
       </div>
     </div>
   </div>

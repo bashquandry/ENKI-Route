@@ -170,3 +170,22 @@ test('Route City center that cannot be found is asked once per batch, not once p
   await L.lookupAddresses(items, { areaLabel: 'Sampleville, AZ', near: null });
   assert.equal(areaAsks, 1);
 });
+
+test('GPS town lookup waits in the same 1-per-second Nominatim line as address lookups', async () => {
+  const times = [];
+  responders = { nominatim: (u) => { times.push(Date.now()); return { body: u.includes('reverse') ? { address: { town: 'Prescott Valley', 'ISO3166-2-lvl4': 'US-AZ' } } : [] }; } };
+  const [area] = await Promise.all([L.detectArea(34.6, -112.3), L.areaCenter('Sampletown Two, AZ')]);
+  assert.equal(area, 'Prescott Valley, AZ');
+  assert.ok(times.length >= 2 && times[1] - times[0] >= 1000, `requests spaced ${times[1] - times[0]} ms apart`);
+});
+
+test('lookup range setting (miles): a match 30 miles away is kept at 40 miles, dropped at 20', async () => {
+  // ~48 km (30 miles) north of `near`
+  const far = { lat: near.lat + 0.4317, lon: near.lon };
+  responders = { photon: () => ({ body: { features: [photonFeature(far.lat, far.lon, { housenumber: '4242', street: 'Range Test Road' })] } }), nominatim: () => ({ body: [] }) };
+  L.setLookupRangeMiles(40);
+  assert.equal((await L.lookupAddress('4242 Range Test Rd', ctx)).verified, true);
+  L.setLookupRangeMiles(20);
+  assert.equal((await L.lookupAddress('4242 Range Test Rd', ctx)).verified, false);
+  L.setLookupRangeMiles(40);
+});
