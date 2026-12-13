@@ -39,7 +39,6 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - Keep your own order, or **drag ⋮⋮** in the Stops list to reorder.
 - **Optimize Route:** first checks any stops not checked yet (see *Address check* above), then orders the **verified** stops using real driving times from the public OSRM road network (nearest-neighbour + 2-opt improvement). Stops on the same street are driven in house-number order. **Not verified** stops are never moved: they keep their place in the list until you fix or place them. Works offline with straight-line (Haversine) estimates if OSRM can't be reached.
 - Before optimizing, it offers to **merge duplicate stops** (packages, zones and notes are combined).
-- **Restore Previous Stop Order** undoes an optimize.
 - Optimization settings: start with the closest stop, keep same-street stops together, **Tighten Route** (an extra improvement pass), start from GPS or the first stop, and open-ended or loop-back routes.
 
 ### Navigation
@@ -49,7 +48,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 
 ### Stops, map and shift log
 - **Stops** tab: full list with package totals, edit (address, zones, package count, note), delete, and drag to reorder. Delivered stops show ✓; tapping one opens it in the Drive view, where **↩ Undeliver** puts it back on the route (a tap on its own never changes it).
-- **Preview** tab: map (Leaflet + OpenStreetMap) with numbered pins for every verified stop; each pin can show the stop in Drive or open it in Maps/Waze. Stops at the same spot (e.g. units in one building) share one pin labelled with all their numbers (e.g. `4,5` or `7+3`). The map button checks addresses not yet checked, or re-checks the ⚠ ones. **📍 Place on Map** (from a not-verified stop) shows a draggable pin here.
+- **Preview** tab: map (Leaflet + OpenStreetMap) with numbered pins for every verified stop; each pin can show the stop in Drive or open it in Maps/Waze. Stops at the same spot (e.g. units in one building) share one pin labelled with all their numbers (e.g. `4,5` or `7+3`). The map is a picture of the Stops list: reorder the list or Optimize and the map follows. It keeps your zoom while you're on it and fits all pins when you open it. **📍 Place on Map** (from a not-verified stop) shows a draggable pin here.
 - **New Shift** saves the finished route to the **Log** and clears it; **Reset Shift** clears without saving.
 - **Log** tab: one card per shift with date, time window, carrier, area, total time, average time between deliveries, delivered/incomplete counts and packages. **Details** shows each stop with its delivery time and split.
 

@@ -170,8 +170,6 @@
           <button id="optimize-route-btn" class="btn btn-primary" type="button">Optimize Route</button>
           <button id="batch-first10-btn" class="btn btn-maps-batch" type="button">Batch First 10 ↗</button>
         </div>
-
-        <button id="restore-order-btn" class="btn" style="display:none; width:100%;" type="button">↩ Restore Previous Stop Order</button>
       </div>
 
       <!-- 3. Drag-and-Drop Stop List -->
@@ -191,7 +189,6 @@
     <section id="view-map" class="view map-view">
       <div class="map-toolbar">
         <span id="map-summary-text" style="font-size:0.86rem; font-weight:700; color:var(--text-secondary);">Route Preview</span>
-        <button id="map-locate-all-btn" class="btn" style="height:36px; padding:0 12px; font-size:0.82rem;" type="button">Load Map Pins</button>
       </div>
       <div id="route-map"></div>
     </section>
@@ -431,7 +428,7 @@
 
           <button id="load-demo-btn" class="btn" style="width:100%;" type="button">Load Demo Stops</button>
 
-          <div id="phone-qr-section" class="settings-qr-card">
+          <div class="settings-qr-card">
             <div style="font-size:0.78rem; font-weight:700; color:var(--text-secondary); margin-bottom:6px;">Open on Android Phone</div>
             <div id="phone-qr-body" style="font-size:0.76rem; color:var(--text-muted);"></div>
           </div>

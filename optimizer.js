@@ -91,11 +91,6 @@ function fallbackSeconds(a, b) {
   return ((haversineKm(a.lat, a.lon, b.lat, b.lon) * ROAD_FACTOR) / DEFAULT_SPEED_KMH) * 3600;
 }
 
-/** True when a stop's pin is only "somewhere on the street", not the house itself. */
-function isStreetOnlyPin(stop) {
-  return stop.geoPrecision === 'street';
-}
-
 /** Order points along the direction they mostly spread in (works for straight and gently curving streets). */
 function sortAlongStreet(entries) {
   if (entries.length <= 1) return entries;
@@ -164,7 +159,7 @@ function splitIntoRuns(ordered, runs, isApproximate) {
   if (current.length) runs.push(current);
 }
 
-function makeRun(entries, isApproximate = isStreetOnlyPin) {
+function makeRun(entries, isApproximate = () => false) {
   const stops = entries.map((e) => e.stop);
   const points = planningPoints(stops, entries.map((e) => e.houseNum), isApproximate);
   return { stops, points, first: stops[0], last: stops[stops.length - 1] };
@@ -208,8 +203,8 @@ export function buildStreetRuns(locatedStops, { groupStreets = true } = {}) {
     return [...out.values()];
   };
 
-  // Stops saved before pins were graded have no geoPrecision. If different houses on one
-  // street share the exact same pin, the geocoder only found the street: treat them that way.
+  // If different houses on one street share the exact same pin, that pin is only "somewhere on the
+  // street": place those stops by house number between their neighbours instead.
   const stacked = new Set();
   for (const entries of byKey.values()) {
     const housesAt = new Map();
@@ -222,7 +217,7 @@ export function buildStreetRuns(locatedStops, { groupStreets = true } = {}) {
       if (new Set(group.map((e) => e.houseNum)).size > 1) group.forEach((e) => stacked.add(e.stop));
     }
   }
-  const isApproximate = (stop) => isStreetOnlyPin(stop) || stacked.has(stop);
+  const isApproximate = (stop) => stacked.has(stop);
 
   const runs = [];
   for (const entries of byKey.values()) {
@@ -407,7 +402,7 @@ export async function optimizeRemainingStops(
       loc = null;
     }
     if (!loc || typeof loc.lat !== 'number' || typeof loc.lon !== 'number') return false;
-    standIns.push({ ref: stop, rawAddress: stop.rawAddress, lat: loc.lat, lon: loc.lon, geoPrecision: 'house' });
+    standIns.push({ ref: stop, rawAddress: stop.rawAddress, lat: loc.lat, lon: loc.lon });
     return true;
   });
   const unlocatedCount = pendingStops.length - standIns.length;

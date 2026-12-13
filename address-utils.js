@@ -357,12 +357,12 @@ export function navDestination(stop) {
   return street || raw;
 }
 
-export function buildSingleStopMapsUrl(stop, areaLabel = '', options = false) {
+export function buildSingleStopMapsUrl(stop, areaLabel = '', options = {}) {
   const dest = navDestination(stop);
   if (!dest) return 'https://www.google.com/maps';
 
-  const navApp = typeof options === 'object' && options !== null ? (options.navApp || 'google') : 'google';
-  const useDirectIntent = typeof options === 'boolean' ? options : Boolean(options?.useDirectIntent);
+  const navApp = options?.navApp || 'google';
+  const useDirectIntent = Boolean(options?.useDirectIntent);
 
   if (navApp === 'waze') {
     return `https://waze.com/ul?q=${encodeURIComponent(dest)}&navigate=yes`;

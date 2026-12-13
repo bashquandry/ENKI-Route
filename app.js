@@ -59,12 +59,12 @@ const CARRIER_COLORS = {
 
 // Demo stops come already verified (source 'demo'), so their pins never depend on a live lookup.
 const SAMPLE_STOPS = [
-  { rawAddress: '8120 E Florentine Rd', zone: 'FRONT', pkgZones: ['FRONT', 'TRUNK'], note: 'Porch pillar', packages: 2, lat: 34.5994, lon: -112.3156, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
-  { rawAddress: '8183 E Florentine Rd', zone: 'FRONT', note: '', packages: 1, lat: 34.5991, lon: -112.3141, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
-  { rawAddress: '7501 E Civic Cir', zone: 'BACK L', note: 'Shelf #2410', packages: 1, lat: 34.6024, lon: -112.3278, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
-  { rawAddress: '3264 N Glassford Hill Rd, Ste B', zone: 'BACK R', note: 'Side entrance', packages: 3, lat: 34.6038, lon: -112.3335, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
-  { rawAddress: '7840 E Lakeshore Dr', zone: 'TRUNK', note: 'Heavy box', packages: 1, lat: 34.5960, lon: -112.3214, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
-  { rawAddress: '3787 N Robert Rd', zone: 'TRUNK', note: '', packages: 1, lat: 34.6098, lon: -112.3159, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' }
+  { rawAddress: '8120 E Florentine Rd', zone: 'FRONT', pkgZones: ['FRONT', 'TRUNK'], note: 'Porch pillar', packages: 2, lat: 34.5994, lon: -112.3156, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '8183 E Florentine Rd', zone: 'FRONT', note: '', packages: 1, lat: 34.5991, lon: -112.3141, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '7501 E Civic Cir', zone: 'BACK L', note: 'Shelf #2410', packages: 1, lat: 34.6024, lon: -112.3278, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '3264 N Glassford Hill Rd, Ste B', zone: 'BACK R', note: 'Side entrance', packages: 3, lat: 34.6038, lon: -112.3335, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '7840 E Lakeshore Dr', zone: 'TRUNK', note: 'Heavy box', packages: 1, lat: 34.5960, lon: -112.3214, addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '3787 N Robert Rd', zone: 'TRUNK', note: '', packages: 1, lat: 34.6098, lon: -112.3159, addrCheck: 'ok', addrSource: 'demo' }
 ];
 
 const SUN_SVG = `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>`;
@@ -85,7 +85,6 @@ const state = {
   shiftLogs: [],
   shiftStartedAt: null,
   activeStopId: null,
-  previousOrderSnapshot: null,
   areaLabel: '',
   gpsCoords: null,
   returnHub: null, // { lat, lon, savedAt } when "Return here" is on
@@ -122,7 +121,8 @@ let lastSaveWarningAt = 0;
 let pendingOcrItems = [];
 let leafletMap = null;
 let leafletLayerGroup = null;
-let mapAutoPinInFlight = false;
+// Fit the map to the pins the next time it's drawn (when Preview opens), not on every redraw
+let fitMapOnNextDraw = true;
 let voiceLoaderInstance = null;
 // A delivered stop opened in the Drive view (from the Stops list or a map pin), so the driver can
 // Undeliver it with the big button and head straight back there. Cleared when leaving Drive.
@@ -528,7 +528,7 @@ function getActiveStopAndNext() {
 /* ==========================================
    LOOKUP ↔ STOPS
    The only place address-lookup results are written onto stops, and the only place the rest
-   of the app asks where a stop is. Stop fields: lat, lon, geoPrecision, addrCheck
+   of the app asks where a stop is. Stop fields: lat, lon, addrCheck
    ('ok' = verified, 'review' = not verified, missing = not checked yet), addrSource
    ('photon' | 'nominatim' | 'google' | 'manual'), verifiedAddress.
    ========================================== */
@@ -550,11 +550,12 @@ function lookupContext() {
   };
 }
 
-const LOCATION_FIELDS = ['lat', 'lon', 'geoPrecision', 'addrCheck', 'addrSource', 'verifiedAddress'];
+const LOCATION_FIELDS = ['lat', 'lon', 'addrCheck', 'addrSource', 'verifiedAddress'];
 
 function clearStopLocation(stop) {
   for (const f of LOCATION_FIELDS) delete stop[f];
-  delete stop.geocodedQuery; // field from before v1.24
+  delete stop.geoPrecision; // fields from older versions, cleared when a stop is checked again
+  delete stop.geocodedQuery;
 }
 
 /** Give `to` the location (and verified state) of `from`, e.g. when merging duplicate stops. */
@@ -569,7 +570,7 @@ function applyLookupResult(stop, result) {
   if (result?.verified) {
     stop.lat = result.lat;
     stop.lon = result.lon;
-    stop.geoPrecision = 'house';
+    delete stop.geoPrecision; // older field, no longer used
     stop.addrCheck = 'ok';
     stop.addrSource = result.source;
     if (result.matchedAddress) stop.verifiedAddress = result.matchedAddress;
@@ -889,6 +890,7 @@ function switchView(viewName, loaderSubTab = null) {
   }
 
   if (viewName === 'map') {
+    fitMapOnNextDraw = true;
     setTimeout(() => {
       initOrUpdateMap();
     }, 60);
@@ -1243,11 +1245,6 @@ function renderStopsView() {
     areaInput.value = state.areaLabel;
   }
 
-  const restoreBtn = document.getElementById('restore-order-btn');
-  if (restoreBtn) {
-    restoreBtn.style.display = state.previousOrderSnapshot ? 'inline-flex' : 'none';
-  }
-
   const pending = getPendingStops();
   const batchBtn = document.getElementById('batch-first10-btn');
   if (batchBtn) {
@@ -1552,43 +1549,10 @@ function wireTouchDragAndDrop(listEl, markDragged) {
 }
 
 /* ==========================================
-   RENDER 3: ROUTE PREVIEW MAP (MANUAL-ONLY PINNING, SHARED COORDINATES)
+   RENDER 3: ROUTE PREVIEW MAP
+   A picture of the Stops list: verified stops, numbered and joined in list order. It has no
+   data or address checks of its own; reorder or Optimize the list and the map follows.
    ========================================== */
-async function pinAllStopsOnMap({ recheck = false } = {}) {
-  if (mapAutoPinInFlight || state.stops.length === 0) return;
-  mapAutoPinInFlight = true;
-  const mapLocateBtn = document.getElementById('map-locate-all-btn');
-  if (mapLocateBtn) {
-    mapLocateBtn.disabled = true;
-    mapLocateBtn.textContent = 'Checking...';
-  }
-
-  try {
-    if (!state.areaLabel) {
-      try {
-        const pos = await getCurrentGPSPosition(4500);
-        state.gpsCoords = { lat: pos.lat, lon: pos.lon };
-        const detectedArea = await detectArea(pos.lat, pos.lon);
-        if (detectedArea) state.areaLabel = detectedArea;
-      } catch {
-        // continue with available context
-      }
-    }
-    await verifyStops(state.stops, {
-      recheck,
-      onProgress: (d, t) => {
-        if (mapLocateBtn) mapLocateBtn.textContent = `Checking ${d}/${t}...`;
-      }
-    });
-    saveState();
-    renderStopsView();
-  } finally {
-    mapAutoPinInFlight = false;
-    if (mapLocateBtn) mapLocateBtn.disabled = false;
-    initOrUpdateMap();
-  }
-}
-
 let placingStopId = null;
 let placingPoint = null;
 
@@ -1655,28 +1619,13 @@ function initOrUpdateMap() {
   const done = state.stops.filter((s) => s.done);
   const allOrdered = [...pending, ...done];
   const verifiedCount = allOrdered.filter((s) => locationOf(s)).length;
-  const uncheckedCount = pending.filter((s) => s.addrCheck === undefined).length;
   const unverifiedCount = pending.filter(isUnverified).length;
 
   const summaryEl = document.getElementById('map-summary-text');
   if (summaryEl) {
     summaryEl.textContent = allOrdered.length === 0
       ? 'Route Preview · No stops'
-      : `Route Preview · ${verifiedCount}/${allOrdered.length} on map${unverifiedCount ? ` · ⚠ ${unverifiedCount} not verified` : ''}`;
-  }
-
-  const mapLocateBtn = document.getElementById('map-locate-all-btn');
-  if (mapLocateBtn && !mapAutoPinInFlight) {
-    mapLocateBtn.hidden = false;
-    if (uncheckedCount > 0) {
-      mapLocateBtn.textContent = `Check Addresses (${uncheckedCount})`;
-      mapLocateBtn.className = 'btn btn-primary';
-    } else if (unverifiedCount > 0) {
-      mapLocateBtn.textContent = `Re-check ⚠ (${unverifiedCount})`;
-      mapLocateBtn.className = 'btn';
-    } else {
-      mapLocateBtn.hidden = true;
-    }
+      : `Route Preview · ${verifiedCount}/${allOrdered.length} on map${unverifiedCount ? ` · ⚠ ${unverifiedCount} not verified` : ''}${addressCheckProgress ? ' · checking addresses…' : ''}`;
   }
 
   const boundsPoints = [];
@@ -1804,8 +1753,10 @@ function initOrUpdateMap() {
     return;
   }
 
-  if (boundsPoints.length > 0) {
+  // Keep the driver's zoom on redraws; fit to the pins only when Preview opens
+  if (fitMapOnNextDraw && boundsPoints.length > 0) {
     leafletMap.fitBounds(boundsPoints, { padding: [36, 36], maxZoom: 16 });
+    fitMapOnNextDraw = false;
   }
 }
 
@@ -2022,7 +1973,6 @@ async function handleNewShiftClick() {
   state.stops = [];
   state.shiftStartedAt = null;
   state.activeStopId = null;
-  state.previousOrderSnapshot = null;
   lastAddActions = [];
   saveLogs();
   saveState();
@@ -2047,7 +1997,6 @@ async function clearAllStops() {
   state.stops = [];
   state.shiftStartedAt = null;
   state.activeStopId = null;
-  state.previousOrderSnapshot = null;
   saveState();
   renderAll();
   showToast('Shift wiped (no log saved)');
@@ -2723,10 +2672,6 @@ function initApp() {
       return;
     }
 
-    if (!state.previousOrderSnapshot) {
-      state.previousOrderSnapshot = state.stops.map((s) => s.id);
-    }
-
     optBtn.disabled = true;
     const origLabel = optBtn.textContent;
     optBtn.textContent = 'Optimizing...';
@@ -2800,27 +2745,9 @@ function initApp() {
     }
   });
 
-  document.getElementById('restore-order-btn')?.addEventListener('click', () => {
-    if (!state.previousOrderSnapshot) return;
-    const orderMap = new Map(state.previousOrderSnapshot.map((id, idx) => [id, idx]));
-    state.stops.sort((a, b) => (orderMap.get(a.id) ?? 9999) - (orderMap.get(b.id) ?? 9999));
-    state.previousOrderSnapshot = null;
-    ensureValidActiveStop();
-    saveState();
-    renderAll();
-    if (optStatus) optStatus.textContent = '';
-    showToast('Restored previous stop order');
-  });
-
   // New Shift & Reset Shift
   document.getElementById('new-shift-btn')?.addEventListener('click', handleNewShiftClick);
   document.getElementById('clear-all-btn')?.addEventListener('click', clearAllStops);
-
-  // Route Preview Manual Load / Re-pin Button
-  document.getElementById('map-locate-all-btn')?.addEventListener('click', () => {
-    const unchecked = state.stops.some((s) => !s.done && s.addrCheck === undefined);
-    pinAllStopsOnMap({ recheck: !unchecked });
-  });
 
   // Edit / Confirm-Add Modal Events
   document.getElementById('edit-close-btn')?.addEventListener('click', () => closeEditModal(true));
