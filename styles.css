@@ -1883,3 +1883,10 @@ svg.icon {
 .map-placing-actions { display: flex; gap: 8px; }
 .map-placing-actions .btn { flex: 1; }
 .map-pin-icon.placing { font-size: 1rem; }
+
+/* API key boxes: plain text fields shown as dots, so browsers don't offer to save them as passwords */
+.key-input {
+  -webkit-text-security: disc;
+  text-security: disc;
+  font-family: monospace;
+}
