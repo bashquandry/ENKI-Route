@@ -29,10 +29,15 @@
     </div>
 
     <div class="header-actions">
-      <span id="wake-indicator" class="wake-dot-wrap" title="Screen Wake Lock active while driving">
-        <span class="wake-dot"></span>
-        <span>Awake</span>
-      </span>
+      <!-- Screen stays on (teal) / may turn off (grey); tap to ask again -->
+      <button id="wake-indicator" class="icon-btn wake-btn" type="button" title="Screen may turn off — tap to try again" aria-label="Screen may turn off — tap to try again">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="7" y="2.5" width="10" height="19" rx="2"></rect>
+          <circle cx="12" cy="10.5" r="2.2"></circle>
+          <path d="M12 6.4v1M12 13.6v1M8.6 10.5h1M14.4 10.5h1"></path>
+          <path d="M11 18.5h2"></path>
+        </svg>
+      </button>
       <button id="theme-toggle-btn" class="icon-btn" type="button" title="Toggle Day / Night Theme" aria-label="Toggle Theme"></button>
       <button id="settings-btn" class="icon-btn" type="button" title="Settings" aria-label="Settings">
         <svg class="icon" viewBox="0 0 24 24">
@@ -354,11 +359,12 @@
             <select id="carrier-select" class="select-input">
               <option value="UPS">UPS</option>
               <option value="Amazon Flex">Amazon Flex</option>
+              <option value="Amazon">Amazon</option>
               <option value="FedEx">FedEx</option>
               <option value="USPS">USPS</option>
               <option value="DHL">DHL</option>
-              <option value="Courier">Independent / Courier</option>
-              <option value="None">None (Hide Indicator)</option>
+              <option value="Courier">Independent</option>
+              <option value="None">None</option>
             </select>
           </div>
 

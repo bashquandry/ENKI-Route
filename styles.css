@@ -197,29 +197,6 @@ svg.icon {
   gap: 6px;
 }
 
-.wake-dot-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 0.72rem;
-  font-weight: 600;
-  color: var(--text-muted);
-  padding: 0 6px;
-}
-
-.wake-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-muted);
-  opacity: 0.4;
-}
-
-.wake-dot-wrap.active .wake-dot {
-  background: var(--done-green);
-  opacity: 1;
-}
-
 .icon-btn {
   background: var(--surface-2);
   border: none;
@@ -232,6 +209,10 @@ svg.icon {
   align-items: center;
   justify-content: center;
 }
+
+/* Header: screen-awake icon (teal = screen kept on, grey = may turn off) */
+.icon-btn.wake-btn { color: var(--text-muted); opacity: 0.7; }
+.icon-btn.wake-btn.active { color: var(--enki-teal); opacity: 1; }
 
 .icon-btn:active {
   background: var(--surface-hover);
@@ -309,7 +290,13 @@ svg.icon {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 0 2px;
+  /* Stays at the top while the Drive screen scrolls */
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  margin: -8px -12px 0;
+  padding: 8px 14px 6px;
+  background: var(--bg);
 }
 
 .hud-progress-meta {
@@ -624,8 +611,15 @@ svg.icon {
 
 .hud-secondary-btns {
   display: grid;
-  grid-template-columns: 1fr 1.15fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); /* ← Previous · Skip → */
   gap: 8px;
+}
+
+.hud-secondary-btns .span-2 { grid-column: span 2; }
+
+.sec-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .sec-btn {
@@ -642,16 +636,6 @@ svg.icon {
   justify-content: center;
   gap: 5px;
   text-decoration: none;
-}
-
-.sec-btn.batch-sec {
-  background: var(--maps-blue-soft);
-  color: #60a5fa;
-  font-weight: 700;
-}
-
-[data-theme="day"] .sec-btn.batch-sec {
-  color: var(--maps-blue);
 }
 
 .sec-btn:active {

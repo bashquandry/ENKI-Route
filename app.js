@@ -52,14 +52,18 @@ const LOGS_KEY = 'routehud_logs_v1';
 const BACKUP_META_KEY = 'routehud_backup_meta_v1';
 const BACKUP_FILE_NAME = 'ENKI-Route-backup.json';
 
-const CARRIER_COLORS = {
-  'UPS': '#f59e0b',
-  'Amazon Flex': '#38bdf8',
-  'FedEx': '#a78bfa',
-  'USPS': '#60a5fa',
-  'DHL': '#fbbf24',
-  'Courier': '#94a3b8'
+// Carriers: saved value → name in Settings and the Log, short code on the header badge (max 4
+// letters, so the header never crowds), badge dot colour. 'None' hides the badge.
+const CARRIERS = {
+  'UPS': { name: 'UPS', code: 'UPS', color: '#f59e0b' },
+  'Amazon Flex': { name: 'Amazon Flex', code: 'AMZF', color: '#38bdf8' },
+  'Amazon': { name: 'Amazon', code: 'AMZ', color: '#fb923c' },
+  'FedEx': { name: 'FedEx', code: 'FED', color: '#a78bfa' },
+  'USPS': { name: 'USPS', code: 'USPS', color: '#60a5fa' },
+  'DHL': { name: 'DHL', code: 'DHL', color: '#fbbf24' },
+  'Courier': { name: 'Independent', code: 'IND', color: '#94a3b8' }
 };
+const carrierName = (value) => CARRIERS[value]?.name || value || '';
 
 // Demo stops come already verified (source 'demo'), so their pins never depend on a live lookup.
 const SAMPLE_STOPS = [
@@ -367,24 +371,33 @@ function renderCarrierBadge() {
   }
 
   pill.hidden = false;
-  textEl.textContent = state.carrier;
-  dotEl.style.background = CARRIER_COLORS[state.carrier] || 'var(--enki-teal)';
+  const carrier = CARRIERS[state.carrier];
+  textEl.textContent = carrier?.code || String(state.carrier).slice(0, 4).toUpperCase();
+  pill.title = `${carrierName(state.carrier)} — change in Settings`;
+  dotEl.style.background = carrier?.color || 'var(--enki-teal)';
 }
 
 /* ==========================================
    SCREEN WAKE LOCK & PASSIVE GPS SYNC
    ========================================== */
+/** Ask the phone to keep the screen on. The header's screen icon shows the result. Returns true if on. */
 async function requestWakeLock() {
-  const pill = document.getElementById('wake-indicator');
-  if (!('wakeLock' in navigator)) return;
+  const icon = document.getElementById('wake-indicator');
+  const show = (on) => {
+    icon?.classList.toggle('active', on);
+    if (icon) {
+      icon.title = on ? 'Screen stays on' : 'Screen may turn off — tap to try again';
+      icon.setAttribute('aria-label', icon.title);
+    }
+    return on;
+  };
+  if (!('wakeLock' in navigator)) return show(false);
   try {
     wakeLockSentinel = await navigator.wakeLock.request('screen');
-    pill?.classList.add('active');
-    wakeLockSentinel.addEventListener('release', () => {
-      pill?.classList.remove('active');
-    });
+    wakeLockSentinel.addEventListener('release', () => show(false));
+    return show(true);
   } catch {
-    pill?.classList.remove('active');
+    return show(false);
   }
 }
 
@@ -1044,7 +1057,6 @@ function renderDriveHUD() {
   const disp = stopDisplay(shown, state.areaLabel);
   const overallStopNumber = viewing ? doneCount : doneCount + pendingIndex + 1;
   const pct = Math.round((doneCount / totalStops) * 100);
-  const pendingBatchCount = Math.min(10, pendingTotal - pendingIndex);
 
   // Up Next Card (always includes compact package count badge + car location)
   let nextCardHtml = `
@@ -1164,10 +1176,9 @@ function renderDriveHUD() {
 
       <div class="hud-secondary-btns">
         ${viewing
-          ? '<button id="hud-back-route-btn" class="sec-btn" type="button">← Back to Route</button>'
-          : '<button id="hud-prev-btn" class="sec-btn" type="button">← Previous</button>'}
-        <button id="hud-batch-btn" class="sec-btn batch-sec" type="button">${isWaze ? `Batch ${pendingBatchCount} ↗` : `Batch Next ${pendingBatchCount} ↗`}</button>
-        <button id="hud-all-stops-btn" class="sec-btn" type="button">Stops (${pendingTotal})</button>
+          ? '<button id="hud-back-route-btn" class="sec-btn span-2" type="button">← Back to Route</button>'
+          : `<button id="hud-prev-btn" class="sec-btn" type="button"${pendingIndex <= 0 ? ' disabled' : ''}>← Previous</button>
+        <button id="hud-skip-btn" class="sec-btn" type="button"${pendingIndex >= pendingTotal - 1 ? ' disabled' : ''}>Skip →</button>`}
       </div>
     </div>
   `;
@@ -1205,20 +1216,14 @@ function renderDriveHUD() {
 
   container.querySelector('#hud-check-addr-btn')?.addEventListener('click', () => openEditModal(shown.id));
 
-  container.querySelector('#hud-batch-btn')?.addEventListener('click', () => {
-    const { pendingIndex: pIdx } = getActiveStopAndNext();
-    const slice = getPendingStops().slice(Math.max(0, pIdx), Math.max(0, pIdx) + 10);
-    openBatchInMaps(slice);
-  });
-
   container.querySelector('#hud-done-next-btn')?.addEventListener('click', () => markCurrentDelivered());
   container.querySelector('#hud-prev-btn')?.addEventListener('click', () => stepActiveStop(-1));
+  container.querySelector('#hud-skip-btn')?.addEventListener('click', () => stepActiveStop(1));
   container.querySelector('#hud-undeliver-btn')?.addEventListener('click', () => undeliverAndDriveTo(shown));
   container.querySelector('#hud-back-route-btn')?.addEventListener('click', () => {
     viewingDeliveredId = null;
     renderDriveHUD();
   });
-  container.querySelector('#hud-all-stops-btn')?.addEventListener('click', () => switchView('stops'));
 }
 
 /* ==========================================
@@ -1292,11 +1297,15 @@ function markCurrentDelivered() {
   showToast(`Delivered ${parseDisplayAddress(current.rawAddress).houseNumber} (+${splitLabel})`);
 }
 
+/**
+ * Drive's ← Previous / Skip →: move to the previous / next stop still to deliver, in route order.
+ * Only changes which stop is shown (nothing is delivered or reordered). Stops at the ends (no wrap).
+ */
 function stepActiveStop(delta) {
   const pending = getPendingStops();
-  if (pending.length <= 1) return;
   const idx = Math.max(0, pending.findIndex((s) => s.id === state.activeStopId));
-  const nextIdx = (idx + delta + pending.length) % pending.length;
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= pending.length) return;
   state.activeStopId = pending[nextIdx].id;
   saveState();
   renderAll();
@@ -1866,7 +1875,7 @@ function renderShiftLogs() {
           <div class="log-card-header">
             <div class="log-date">${escapeHtml(dateStr)}</div>
             <div class="log-meta">
-              ${windowStr ? `${escapeHtml(windowStr)} · ` : ''}${log.carrier && log.carrier !== 'None' ? `${escapeHtml(log.carrier)}` : 'Route'}${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
+              ${windowStr ? `${escapeHtml(windowStr)} · ` : ''}${log.carrier && log.carrier !== 'None' ? `${escapeHtml(carrierName(log.carrier))}` : 'Route'}${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
             </div>
           </div>
 
@@ -2539,6 +2548,11 @@ function initApp() {
       switchLoaderTab(tab.dataset.loader);
       if (tab.dataset.loader === 'manual') openManualAddModal();
     });
+  });
+
+  document.getElementById('wake-indicator')?.addEventListener('click', async () => {
+    const on = await requestWakeLock();
+    showToast(on ? 'Screen stays on' : "The phone didn't allow keeping the screen on (Battery Saver?)");
   });
 
   document.getElementById('theme-toggle-btn')?.addEventListener('click', () => {
