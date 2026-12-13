@@ -23,3 +23,15 @@ no build step, no npm dependencies. Hosted on Netlify, deployed from `main`.
   (`syncStopPackages`, `addPackagesToStop`, `setStopPackageCount`).
 - No API keys in code. The Gemini key is entered by the user in Settings only.
 - The app must keep working offline (e.g. OSRM falls back to Haversine distance).
+
+## Module boundaries (agreed 2026-12-12)
+- `address-lookup.js` is the only place that looks up addresses (any service). It returns plain
+  results and never touches stops, the screen or saved data. A lookup is a success only when the
+  same house number on the same street comes back.
+- `optimizer.js` only orders stops; it never looks anything up and never changes stop objects.
+- In app.js, lookup results reach stops only through `applyLookupResult` / `applyManualLocation`,
+  and the rest of the app reads locations only through `locationOf`.
+- Navigation links (Maps / Waze / Batch) use `navDestination` (house number + street only) and
+  must not depend on lookups. `tests/navigation.test.mjs` pins their exact format: change those
+  expectations only after testing on a phone.
+- Before opening a pull request, run `node --test tests/*.test.mjs` (also runs on GitHub).

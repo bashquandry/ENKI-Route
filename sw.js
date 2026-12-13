@@ -1,10 +1,11 @@
-const CACHE_NAME = 'enki-route-v23';
+const CACHE_NAME = 'enki-route-v24';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
   './address-utils.js',
   './optimizer.js',
+  './address-lookup.js',
   './scanner.js',
   './app.js',
   './manifest.webmanifest',

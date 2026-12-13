@@ -1773,3 +1773,106 @@ svg.icon {
   font-size: 0.78rem;
   color: var(--text-muted);
 }
+
+/* ==========================================
+   ADDRESS CHECK & SUGGESTIONS
+   ========================================== */
+.addr-check-status {
+  margin-top: 6px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+.addr-check-status.ok { color: var(--done-green); }
+.addr-check-status.warn { color: var(--zone-amber); }
+
+.addr-suggest-list {
+  display: flex;
+  flex-direction: column;
+  margin-top: 6px;
+  border: 1px solid var(--surface-2);
+  background: var(--surface);
+  max-height: 260px;
+  overflow-y: auto;
+}
+.addr-suggest-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  padding: 10px 12px;
+  border: none;
+  border-bottom: 1px solid var(--surface-2);
+  background: transparent;
+  color: var(--text-primary, inherit);
+  cursor: pointer;
+  font: inherit;
+}
+.addr-suggest-item:last-child { border-bottom: none; }
+.addr-suggest-item:active { background: var(--surface-hover); }
+.addr-suggest-main { font-weight: 800; font-size: 0.95rem; }
+.addr-suggest-sub { font-size: 0.78rem; color: var(--text-muted); }
+.addr-suggest-empty { padding: 10px 12px; font-size: 0.8rem; color: var(--text-muted); }
+
+.addr-check-chip {
+  border: 1px solid #ef4444;
+  background: transparent;
+  color: #ef4444;
+  font-weight: 800;
+  font-size: 0.72rem;
+  padding: 4px 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.hud-pill-warn {
+  border: 1px solid #ef4444;
+  color: #ef4444;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 800;
+}
+.key-row { display: flex; gap: 8px; }
+.key-row .text-input { flex: 1; }
+
+.undeliver-btn {
+  border: 1px solid var(--done-green);
+  background: transparent;
+  color: var(--done-green);
+  font-weight: 800;
+  font-size: 0.72rem;
+  padding: 6px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+/* Not verified stops: light red row */
+.stop-row.unverified {
+  background: rgba(239, 68, 68, 0.14);
+  box-shadow: inset 3px 0 0 #ef4444;
+}
+[data-theme="day"] .stop-row.unverified {
+  background: rgba(239, 68, 68, 0.10);
+}
+.addr-check-status.warn { color: #ef4444; }
+
+.place-on-map-btn {
+  margin-top: 8px;
+  width: 100%;
+}
+
+/* Place-on-map bar above the Preview map */
+.map-placing-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--enki-teal, #0ea5e9);
+  margin-bottom: 8px;
+}
+.map-placing-text { font-size: 0.9rem; }
+.map-placing-actions { display: flex; gap: 8px; }
+.map-placing-actions .btn { flex: 1; }
+.map-pin-icon.placing { font-size: 1rem; }

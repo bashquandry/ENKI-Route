@@ -263,7 +263,10 @@
 
       <div class="field-group">
         <label class="field-label" for="edit-addr-input">Street Address & Unit</label>
-        <input id="edit-addr-input" class="text-input" type="text" placeholder="e.g. 8183 E Florentine Rd Apt B" />
+        <input id="edit-addr-input" class="text-input" type="text" placeholder="e.g. 8183 E Florentine Rd Apt B" autocomplete="off" />
+        <div id="addr-check-status" class="addr-check-status" hidden></div>
+        <div id="addr-suggest-list" class="addr-suggest-list" hidden></div>
+        <button id="edit-place-on-map-btn" class="btn place-on-map-btn" type="button" hidden>📍 Place on Map</button>
       </div>
 
       <div class="field-group">
@@ -414,6 +417,15 @@
           </label>
 
           <div class="field-group">
+            <label class="field-label" for="google-maps-key-input">Google Maps API Key (address check &amp; suggestions)</label>
+            <div class="key-row">
+              <input id="google-maps-key-input" class="text-input" type="password" placeholder="AIza... (optional)" autocomplete="off" />
+              <button id="google-key-test-btn" class="btn" type="button">Test</button>
+            </div>
+            <p id="google-key-status" class="helper-hint" style="margin:4px 0 0;">Addresses are checked free first; Google is only asked when the free lookup can't confirm one. Needs Places API (New) enabled on the key.</p>
+          </div>
+
+          <div class="field-group">
             <label class="field-label" for="gemini-key-input">Gemini API Key (Optional AI Scan)</label>
             <input id="gemini-key-input" class="text-input" type="password" placeholder="AIza... (optional)" />
           </div>
@@ -435,7 +447,7 @@
           </div>
           <input id="restore-file-input" type="file" accept=".json,application/json" hidden />
           <div id="backup-status" class="backup-status">No backup yet</div>
-          <p class="helper-hint" style="margin:0;">Back Up downloads your route, shift history and settings as one file (your Gemini key is not included). Restore loads that file back.</p>
+          <p class="helper-hint" style="margin:0;">Back Up downloads your route, shift history and settings as one file (your Gemini and Google keys are not included). Restore loads that file back.</p>
 
           <div id="settings-version" class="app-version settings-version"></div>
         </div>

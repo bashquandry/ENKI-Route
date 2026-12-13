@@ -34,7 +34,7 @@ a factory reset, or cleared Chrome data. Each person who uses the app gets their
    the user ID goes in its own key (e.g. `routehud_sync_id_v1`).
 6. Bump CACHE_NAME and test on a deploy preview.
 
-## Verify addresses as they're entered (with "Did you mean…?" suggestions)
+## Verify addresses as they're entered (with "Did you mean…?" suggestions) — DONE in v1.24 (Census first, then Google Places API New with a key from Settings)
 
 **Goal:** When a stop is added (especially by voice), check that it's a real address. If it isn't,
 suggest the likely correct address using the driver's area/GPS.

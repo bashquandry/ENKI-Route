@@ -82,6 +82,8 @@ export function parseVoiceOrRawLine(input) {
   if (!note) extractNote();
 
   text = text.replace(/^[,.\-#\s]+|[,.\s]+$/g, '');
+  // Voice typing splits "Mc" names: "MC Worter Place" → "McWorter Place"
+  text = text.replace(/\bmc\s+([a-z]{2,})/gi, (m, w) => `Mc${w.charAt(0).toUpperCase()}${w.slice(1).toLowerCase()}`);
   if (!text) return null;
 
   return { rawAddress: text, zone, note, packages: 1 };
@@ -369,13 +371,27 @@ export function hasExplicitLocality(rawAddress) {
 /**
  * Build full address query with Route City/ZIP context attached when needed.
  */
+/**
+ * The Route City box without its ZIP: "Prescott Valley, AZ 86314" → "Prescott Valley, AZ".
+ * That ZIP is only where the driver was when it was set; a route crosses ZIPs, and a wrong ZIP
+ * makes Google Maps, Waze and the lookups miss addresses. If no city is left (just "AZ 86315"),
+ * the ZIP is kept.
+ */
+export function areaForAddresses(areaLabel = '') {
+  const area = String(areaLabel || '').trim();
+  const noZip = area.replace(/[\s,]*\b\d{5}(?:-\d{4})?\s*$/, '').replace(/[\s,]+$/, '').trim();
+  const cityLeft = noZip.replace(/(?:^|,|\s)[A-Z]{2}$/i, '').replace(/[\s,]+$/, '').trim();
+  return cityLeft ? noZip : area;
+}
+
 export function buildFullAddressQuery(stop, areaLabel = '') {
   const raw = String(stop?.rawAddress || '').trim();
   if (!raw) return '';
-  if (!areaLabel || hasExplicitLocality(raw)) {
+  const area = areaForAddresses(areaLabel);
+  if (!area || hasExplicitLocality(raw)) {
     return raw;
   }
-  return `${raw}, ${areaLabel}`;
+  return `${raw}, ${area}`;
 }
 
 /**
@@ -384,18 +400,30 @@ export function buildFullAddressQuery(stop, areaLabel = '') {
  *   or `google.navigation:q=...` when useDirectIntent is enabled.
  * - Waze: Uses `https://waze.com/ul?q=...&navigate=yes` (stripping Apt/Suite tokens so Waze locates the street cleanly).
  */
+/**
+ * NAVIGATION ADDRESS (agreed 2026-12-12): Google Maps and Waze get just the house number and
+ * street, e.g. "8117 N Sunset Ridge". They search near the driver and offer choices when unsure.
+ * No ZIP (a wrong ZIP made them fail), no unit, no coordinates (Waze then showed block ranges).
+ * Deliberately separate from the address-lookup text, so lookup changes can't touch navigation.
+ */
+export function navDestination(stop) {
+  const raw = String(stop?.rawAddress || '').trim();
+  if (!raw) return '';
+  let street = raw.split(',')[0];
+  street = street.replace(/\s+[A-Za-z]{2}\s+\d{5}(?:-\d{4})?\s*$/, '').replace(/\s+\d{5}(?:-\d{4})?\s*$/, '');
+  street = stripUnitDesignators(street).replace(/\s{2,}/g, ' ').trim();
+  return street || raw;
+}
+
 export function buildSingleStopMapsUrl(stop, areaLabel = '', options = false) {
-  const dest = buildFullAddressQuery(stop, areaLabel);
+  const dest = navDestination(stop);
   if (!dest) return 'https://www.google.com/maps';
 
   const navApp = typeof options === 'object' && options !== null ? (options.navApp || 'google') : 'google';
   const useDirectIntent = typeof options === 'boolean' ? options : Boolean(options?.useDirectIntent);
 
   if (navApp === 'waze') {
-    // Address only, exactly as through v1.20: Waze then shows the real street address as the
-    // destination. (v1.21 added coordinates, which made Waze show a block range instead.)
-    const cleanWazeDest = stripUnitDesignators(dest);
-    return `https://waze.com/ul?q=${encodeURIComponent(cleanWazeDest || dest)}&navigate=yes`;
+    return `https://waze.com/ul?q=${encodeURIComponent(dest)}&navigate=yes`;
   }
 
   if (useDirectIntent) {
@@ -411,7 +439,7 @@ export function buildSingleStopMapsUrl(stop, areaLabel = '', options = false) {
  */
 export function buildBatchMapsUrl(stopsBatch, areaLabel = '', gpsCoords = null) {
   const valid = (stopsBatch || [])
-    .map((s) => buildFullAddressQuery(s, areaLabel))
+    .map((s) => navDestination(s))
     .filter(Boolean)
     .slice(0, 10);
 
