@@ -1320,18 +1320,18 @@ function renderStopsView() {
     batchBtn.disabled = n === 0;
   }
 
+  // Stops and packages left / total, with the same icons as the Drive progress strip
   const heading = document.getElementById('stops-list-heading');
   if (heading) {
     const toCheck = pending.filter(isUnverified).length;
-    const checking = addressCheckProgress ? ` · checking ${addressCheckProgress.done}/${addressCheckProgress.total}` : '';
-    heading.textContent = `Stops ${pending.length}/${state.stops.length}${toCheck ? ` · ⚠ ${toCheck}` : ''}${checking}`;
-  }
-
-  const pkgSummary = document.getElementById('stops-pkg-summary');
-  if (pkgSummary) {
-    pkgSummary.textContent = state.stops.length > 0
-      ? `Packages: ${totalPackageCount(pending)} Remaining · ${totalPackageCount(state.stops)} Total`
-      : '';
+    const leftPkgs = totalPackageCount(pending);
+    const allPkgs = totalPackageCount(state.stops);
+    heading.innerHTML = [
+      `<span class="hud-stat" title="Stops left / total" aria-label="${pending.length} of ${state.stops.length} stops left">${STAT_ICONS.flag}${pending.length}/${state.stops.length}</span>`,
+      `<span class="hud-stat" title="Packages left / total" aria-label="${leftPkgs} of ${allPkgs} packages left">${STAT_ICONS.box}${leftPkgs}/${allPkgs}</span>`,
+      toCheck ? `<span class="hud-stat tone-danger" title="Not verified">⚠ ${toCheck}</span>` : '',
+      addressCheckProgress ? `<span class="hud-stat stops-checking">checking ${addressCheckProgress.done}/${addressCheckProgress.total}</span>` : ''
+    ].join('');
   }
 
   const hubToggle = document.getElementById('return-hub-toggle');

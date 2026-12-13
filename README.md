@@ -48,7 +48,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Batch Next 10 ↗ / Batch First 10 ↗:** opens up to 10 stops as one chained Google Maps route.
 
 ### Stops, map and shift log
-- **Stops** tab: full list with package totals, edit (address, unit, zones, package count, note), delete, and drag to reorder. Delivered stops show ✓; tapping one opens it in the Drive view, where **↩ Undeliver** puts it back on the route (a tap on its own never changes it).
+- **Stops** tab: full list headed by stops and packages left / total (e.g. ⚑ 6/7 · 📦 9/10, same icons as the Drive strip), edit (address, unit, zones, package count, note), delete, and drag to reorder. Delivered stops show ✓; tapping one opens it in the Drive view, where **↩ Undeliver** puts it back on the route (a tap on its own never changes it).
 - **Preview** tab: map (Leaflet + OpenStreetMap) with numbered pins for every verified stop; each pin can show the stop in Drive or open it in Maps/Waze. Stops at the same spot (e.g. units in one building) share one pin labelled with all their numbers (e.g. `4,5` or `7+3`). The map is a picture of the Stops list: reorder the list or Optimize and the map follows. It keeps your zoom while you're on it and fits all pins when you open it. **📍 Place on Map** (from a not-verified stop) shows a draggable pin here.
 - **New Shift** saves the finished route to the **Log** and clears it; **Reset Shift** clears without saving.
 - **Log** tab: one card per shift with date, time window, carrier, area, total time, average time between deliveries, delivered/incomplete counts and packages. **Details** shows each stop with its delivery time and split. The Log is built only when you open its tab.
