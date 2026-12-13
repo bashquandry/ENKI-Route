@@ -90,6 +90,22 @@ test('bad Google key / quota → not verified, never throws', async () => {
   L.setGoogleMapsKey('');
 });
 
+test('Google that never answers → stop times out as not verified (does not hang the queue)', async () => {
+  L.setGoogleMapsKey('AIzaTEST');
+  // A request that only ends when the app gives up on it (like a stalled phone connection)
+  const hang = (u, init) => new Promise((_, reject) => {
+    init.signal?.addEventListener('abort', () => reject(init.signal.reason));
+  });
+  responders = { photon: () => ({ body: { features: [] } }), nominatim: () => ({ body: [] }), googleapis: hang };
+  const problemBefore = L.googleProblem();
+  const started = Date.now();
+  const r = await L.lookupAddress('8331 N Sage Vista', ctx);
+  assert.deepEqual(r, { verified: false, reason: 'not-found' });
+  assert.ok(Date.now() - started < 9000, 'gave up within the time limit');
+  assert.equal(L.googleProblem(), problemBefore, 'a timeout is not reported as Google refusing the key');
+  L.setGoogleMapsKey('');
+});
+
 test('lookupAddresses returns one result per id, even when every service throws', async () => {
   responders = { photon: () => new Error('x'), nominatim: () => new Error('y') };
   const m = await L.lookupAddresses([{ id: 'a', rawAddress: '1 A St' }, { id: 'b', rawAddress: '2 B St' }, { id: 'c', rawAddress: '' }], ctx);

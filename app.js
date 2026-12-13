@@ -124,10 +124,13 @@ let leafletMap = null;
 let leafletLayerGroup = null;
 let mapAutoPinInFlight = false;
 let voiceLoaderInstance = null;
+// A delivered stop opened in the Drive view (from the Stops list or a map pin), so the driver can
+// Undeliver it with the big button and head straight back there. Cleared when leaving Drive.
+let viewingDeliveredId = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.27';
+const APP_VERSION = '1.28';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -589,10 +592,35 @@ function applyManualLocation(stop, lat, lon) {
 /**
  * Verify stops through the lookup module. Not-yet-checked stops are looked up; stops already
  * marked "not verified" only when `recheck` is set (e.g. a Google key was just added).
+ *
+ * ONE CHECK AT A TIME: every caller (background, Optimize, the map button) goes through this
+ * queue, so the same stop is never looked up twice at once. A later caller waits for the
+ * earlier check to finish, then only looks up what is still unchecked.
+ * Resolves to the number of stops looked up (never rejects).
  */
-async function verifyStops(stops, { recheck = false, onProgress } = {}) {
+function verifyStops(stops, options = {}) {
+  const list = (stops || []).slice();
+  const run = verifyChain.then(async () => {
+    if (!state.areaLabel && state.gpsCoords?.lat) {
+      try {
+        const detected = await detectArea(state.gpsCoords.lat, state.gpsCoords.lon);
+        if (detected && !state.areaLabel) state.areaLabel = detected;
+      } catch {
+        // ignore: lookups still work without a Route City
+      }
+    }
+    return checkStopsNow(list, options);
+  });
+  const settled = run.catch(() => 0);
+  verifyChain = settled;
+  return settled;
+}
+
+/** The actual check. Only verifyStops' queue calls this. */
+async function checkStopsNow(stops, { recheck = false, onProgress } = {}) {
   const targets = (stops || []).filter(
-    (s) => s && !s.done && s.rawAddress && (s.addrCheck === undefined || (recheck && s.addrCheck === 'review'))
+    (s) => s && !s.done && s.rawAddress && state.stops.includes(s)
+      && (s.addrCheck === undefined || (recheck && s.addrCheck === 'review'))
   );
   if (targets.length === 0) return 0;
   const asked = new Map(targets.map((s) => [s.id, s.rawAddress]));
@@ -650,26 +678,14 @@ function scheduleCheckRender() {
 
 /** Verify in the background (after adding/editing stops, on start-up, after adding a key). */
 function scheduleBackgroundGeocode(targetStops, { recheck = false } = {}) {
-  const list = (targetStops || []).slice();
-  verifyChain = verifyChain
-    .then(async () => {
-      if (!state.areaLabel && state.gpsCoords?.lat) {
-        try {
-          const detected = await detectArea(state.gpsCoords.lat, state.gpsCoords.lon);
-          if (detected && !state.areaLabel) state.areaLabel = detected;
-        } catch {
-          // ignore
-        }
-      }
-      const n = await verifyStops(list, { recheck });
-      if (n > 0) {
-        saveState();
-        renderAll();
-        if (state.currentView === 'map') initOrUpdateMap();
-      }
-    })
-    .catch(() => {});
-  return verifyChain;
+  return verifyStops(targetStops, { recheck }).then((n) => {
+    if (n > 0) {
+      saveState();
+      renderAll();
+      if (state.currentView === 'map') initOrUpdateMap();
+    }
+    return n;
+  });
 }
 
 /**
@@ -874,6 +890,7 @@ function stopVoiceListening() {
 function switchView(viewName, loaderSubTab = null) {
   // Voice input only belongs on the Stops list: shut it off whenever we leave.
   if (viewName !== 'stops') stopVoiceListening();
+  if (viewName !== 'drive') viewingDeliveredId = null;
   state.currentView = viewName;
   document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
   document.getElementById(`view-${viewName}`)?.classList.add('active');
@@ -945,8 +962,11 @@ function renderDriveHUD() {
     return;
   }
 
+  // A delivered stop the driver opened from the Stops list or the map (shown instead of `current`)
+  const viewing = viewedDeliveredStop();
+
   // Case 2: All Stops Delivered
-  if (!current) {
+  if (!current && !viewing) {
     container.innerHTML = `
       <div class="hud-empty-state">
         <h1 class="hud-empty-title">Route Complete</h1>
@@ -966,9 +986,10 @@ function renderDriveHUD() {
     return;
   }
 
-  // Case 3: Active Stop HUD
-  const disp = parseDisplayAddress(current.rawAddress, state.areaLabel);
-  const overallStopNumber = doneCount + pendingIndex + 1;
+  // Case 3: Active Stop HUD (or a delivered stop opened for Undeliver)
+  const shown = viewing || current;
+  const disp = parseDisplayAddress(shown.rawAddress, state.areaLabel);
+  const overallStopNumber = viewing ? doneCount : doneCount + pendingIndex + 1;
   const pct = Math.round((doneCount / totalStops) * 100);
   const pendingBatchCount = Math.min(10, pendingTotal - pendingIndex);
 
@@ -982,7 +1003,19 @@ function renderDriveHUD() {
     </div>
   `;
 
-  if (next) {
+  if (viewing) {
+    const cur = current ? parseDisplayAddress(current.rawAddress, state.areaLabel) : null;
+    nextCardHtml = `
+      <div class="hud-next-card">
+        <div class="hud-next-header">
+          <span class="hud-next-eyebrow">${cur ? 'Route continues at' : 'Up Next'}</span>
+        </div>
+        <div class="hud-next-address"${cur ? '' : ' style="color:var(--text-muted); font-size:1.08rem; font-weight:600;"'}>
+          ${cur ? `${escapeHtml(cur.houseNumber)} ${escapeHtml(cur.streetName)}${cur.unit ? ` · ${escapeHtml(cur.unit)}` : ''}` : 'Every other stop is delivered'}
+        </div>
+      </div>
+    `;
+  } else if (next) {
     const nextDisp = parseDisplayAddress(next.rawAddress, state.areaLabel);
     const sameSt = isSameStreet(current, next, state.areaLabel);
     const eyebrowText = sameSt ? 'Same Street — Next Stop' : 'Up Next';
@@ -1003,8 +1036,8 @@ function renderDriveHUD() {
   }
 
   const zones = CAR_ZONES;
-  const currentZoneCounts = new Map(zoneCounts(current).map((x) => [x.zone, x.count]));
-  const currentPkgCount = getPkgZones(current).length;
+  const currentZoneCounts = new Map(zoneCounts(shown).map((x) => [x.zone, x.count]));
+  const currentPkgCount = getPkgZones(shown).length;
   const isWaze = state.navApp === 'waze';
   const pendingPkgCount = totalPackageCount(getPendingStops());
   const shiftElapsedHtml = state.shiftStartedAt
@@ -1028,7 +1061,9 @@ function renderDriveHUD() {
 
     <div class="hud-address-card">
       <div class="hud-card-top-row">
-        <span class="hud-label">Destination</span>
+        ${viewing
+          ? `<span class="hud-label hud-label-delivered">✓ Delivered${shown.deliveredAt ? ` ${escapeHtml(formatClockTime(shown.deliveredAt))}` : ''}</span>`
+          : '<span class="hud-label">Destination</span>'}
         <button id="hud-edit-stop-btn" class="text-action-btn" type="button">Edit</button>
       </div>
 
@@ -1037,13 +1072,13 @@ function renderDriveHUD() {
 
       <!-- Compact Package Count ALWAYS first in the badge row -->
       <div class="hud-badges-row">
-        ${renderPkgBadge(current.packages || 1, false)}
-        ${zoneSummary(current) ? `<span class="hud-pill hud-pill-zone">${escapeHtml(zoneSummary(current))}</span>` : ''}
+        ${renderPkgBadge(shown.packages || 1, false)}
+        ${zoneSummary(shown) ? `<span class="hud-pill hud-pill-zone">${escapeHtml(zoneSummary(shown))}</span>` : ''}
         ${disp.unit ? `<span class="hud-pill">${escapeHtml(disp.unit)}</span>` : ''}
-        ${isUnverified(current) ? `<button id="hud-check-addr-btn" class="addr-check-chip" type="button" title="Address not verified — tap to fix" aria-label="Address not verified">⚠</button>` : ''}
+        ${isUnverified(shown) ? `<button id="hud-check-addr-btn" class="addr-check-chip" type="button" title="Address not verified — tap to fix" aria-label="Address not verified">⚠</button>` : ''}
       </div>
 
-      ${current.note ? `<div class="hud-note-box">${escapeHtml(current.note)}</div>` : ''}
+      ${shown.note ? `<div class="hud-note-box">${escapeHtml(shown.note)}</div>` : ''}
       ${disp.cityLine ? `<div class="hud-city-line">${escapeHtml(disp.cityLine)}</div>` : ''}
 
       <div class="hud-zone-selector" aria-label="Car Location">
@@ -1063,39 +1098,46 @@ function renderDriveHUD() {
           <span>${isWaze ? 'Open Waze' : 'Open Maps'}</span>
           <span class="big-btn-sub">${isWaze ? 'Turn-by-turn' : 'Single address'}</span>
         </button>
+        ${viewing ? `
+        <button id="hud-undeliver-btn" class="big-btn btn-undeliver" type="button">
+          <span>↩ Undeliver</span>
+          <span class="big-btn-sub">Make it my current stop</span>
+        </button>` : `
         <button id="hud-done-next-btn" class="big-btn btn-done" type="button">
           <span>Delivered →</span>
           <span class="big-btn-sub">${next ? 'Next stop' : 'Finish route'}</span>
-        </button>
+        </button>`}
       </div>
 
       <div class="hud-secondary-btns">
-        <button id="hud-prev-btn" class="sec-btn" type="button">← Previous</button>
+        ${viewing
+          ? '<button id="hud-back-route-btn" class="sec-btn" type="button">← Back to Route</button>'
+          : '<button id="hud-prev-btn" class="sec-btn" type="button">← Previous</button>'}
         <button id="hud-batch-btn" class="sec-btn batch-sec" type="button">${isWaze ? `Maps Batch ${pendingBatchCount} ↗` : `Batch Next ${pendingBatchCount} ↗`}</button>
         <button id="hud-all-stops-btn" class="sec-btn" type="button">Stops (${pendingTotal})</button>
       </div>
     </div>
   `;
 
-  container.querySelector('#hud-edit-stop-btn')?.addEventListener('click', () => openEditModal(current.id));
+  container.querySelector('#hud-edit-stop-btn')?.addEventListener('click', () => openEditModal(shown.id));
 
   container.querySelectorAll('[data-quick-zone]').forEach((chip) => {
     chip.addEventListener('click', () => {
       const z = chip.dataset.quickZone;
-      const pkgZones = getPkgZones(current);
+      const pkgZones = getPkgZones(shown);
       if (pkgZones.length === 1) {
         // Single package: tap toggles its zone, as before
-        syncStopPackages(current, [pkgZones[0] === z ? '' : z]);
+        syncStopPackages(shown, [pkgZones[0] === z ? '' : z]);
       } else {
         // Several packages: each tap places the next unplaced package in this zone.
         // Once all are placed, open the editor to move them around.
         const firstUnplaced = pkgZones.indexOf('');
         if (firstUnplaced === -1) {
-          openEditModal(current.id);
+          openEditModal(shown.id);
           return;
         }
         pkgZones[firstUnplaced] = z;
-        syncStopPackages(current, pkgZones);
+        syncStopPackages(shown, pkgZones);
       }
       saveState();
       renderAll();
@@ -1104,11 +1146,11 @@ function renderDriveHUD() {
 
   // Always compute the Google Maps URL dynamically from the live current stop object on click!
   container.querySelector('#hud-go-maps-btn')?.addEventListener('click', () => {
-    const latest = state.stops.find((s) => s.id === current.id) || current;
+    const latest = state.stops.find((s) => s.id === shown.id) || shown;
     openSingleStopInMaps(latest);
   });
 
-  container.querySelector('#hud-check-addr-btn')?.addEventListener('click', () => openEditModal(current.id));
+  container.querySelector('#hud-check-addr-btn')?.addEventListener('click', () => openEditModal(shown.id));
 
   container.querySelector('#hud-batch-btn')?.addEventListener('click', () => {
     const { pendingIndex: pIdx } = getActiveStopAndNext();
@@ -1118,24 +1160,73 @@ function renderDriveHUD() {
 
   container.querySelector('#hud-done-next-btn')?.addEventListener('click', () => markCurrentDelivered());
   container.querySelector('#hud-prev-btn')?.addEventListener('click', () => stepActiveStop(-1));
+  container.querySelector('#hud-undeliver-btn')?.addEventListener('click', () => undeliverAndDriveTo(shown));
+  container.querySelector('#hud-back-route-btn')?.addEventListener('click', () => {
+    viewingDeliveredId = null;
+    renderDriveHUD();
+  });
   container.querySelector('#hud-all-stops-btn')?.addEventListener('click', () => switchView('stops'));
+}
+
+/* ==========================================
+   DELIVER / UNDELIVER
+   The only two places a stop's delivered state changes. Callers save and redraw.
+   ========================================== */
+
+/** Mark a stop delivered now, with its split since the previous delivery (or shift start). */
+function deliverStop(stop, now = Date.now()) {
+  const priorDeliveredTimes = state.stops
+    .filter((s) => s.done && s !== stop && typeof s.deliveredAt === 'number')
+    .map((s) => s.deliveredAt);
+  const prevAnchor = priorDeliveredTimes.length > 0
+    ? Math.max(...priorDeliveredTimes)
+    : (state.shiftStartedAt || now);
+  stop.done = true;
+  stop.deliveredAt = now;
+  stop.splitMs = Math.max(0, now - prevAnchor);
+}
+
+/** Put a delivered stop back on the route (its delivery time and split are cleared). */
+function undeliverStop(stop) {
+  stop.done = false;
+  delete stop.deliveredAt;
+  delete stop.splitMs;
+}
+
+/** Open a delivered stop in the Drive view, where the big button becomes Undeliver. */
+function showDeliveredStopInDrive(stopId) {
+  viewingDeliveredId = stopId;
+  switchView('drive');
+  renderDriveHUD();
+}
+
+/** The delivered stop open in the Drive view, or null (clears itself if it no longer applies). */
+function viewedDeliveredStop() {
+  const stop = viewingDeliveredId ? state.stops.find((s) => s.id === viewingDeliveredId) : null;
+  if (!stop || !stop.done) {
+    viewingDeliveredId = null;
+    return null;
+  }
+  return stop;
+}
+
+/** Drive view's Undeliver: put the stop back on the route as the current stop, ready for Maps. */
+function undeliverAndDriveTo(stop) {
+  undeliverStop(stop);
+  state.activeStopId = stop.id;
+  viewingDeliveredId = null;
+  playFeedbackTone('undo');
+  navigator.vibrate?.([35, 45, 35]);
+  saveState();
+  renderAll();
+  showToast(`Undelivered ${parseDisplayAddress(stop.rawAddress).houseNumber} — it's your current stop`);
 }
 
 function markCurrentDelivered() {
   const { current, next } = getActiveStopAndNext();
   if (!current) return;
 
-  const now = Date.now();
-  const priorDeliveredTimes = state.stops
-    .filter((s) => s.done && s.id !== current.id && typeof s.deliveredAt === 'number')
-    .map((s) => s.deliveredAt);
-  const prevAnchor = priorDeliveredTimes.length > 0
-    ? Math.max(...priorDeliveredTimes)
-    : (state.shiftStartedAt || now);
-
-  current.done = true;
-  current.deliveredAt = now;
-  current.splitMs = Math.max(0, now - prevAnchor);
+  deliverStop(current);
   state.activeStopId = next ? next.id : null;
 
   playFeedbackTone('done');
@@ -1144,7 +1235,7 @@ function markCurrentDelivered() {
   renderAll();
 
   const splitLabel = formatDuration(current.splitMs);
-  // No Undo on the Drive screen: a delivered stop is put back from the Stops list (Undeliver).
+  // No Undo here: tap the stop in the Stops list (or its map pin) to open it in Drive, then Undeliver.
   showToast(`Delivered ${parseDisplayAddress(current.rawAddress).houseNumber} (+${splitLabel})`);
 }
 
@@ -1244,7 +1335,6 @@ function renderStopsView() {
           </div>
           <div class="stop-row-actions">
             ${isUnverified(stop) ? `<button class="addr-check-chip" data-check-addr="${stop.id}" title="Address not verified — tap to fix" aria-label="Address not verified" type="button">⚠</button>` : ''}
-            ${stop.done ? `<button class="undeliver-btn" data-reopen="${stop.id}" title="Put this stop back on the route" type="button">Undeliver</button>` : ''}
             <button class="mini-btn" data-edit="${stop.id}" title="Edit Stop" type="button">•••</button>
           </div>
         </div>
@@ -1264,10 +1354,10 @@ function renderStopsView() {
       const id = el.dataset.selectStop;
       const stop = state.stops.find((s) => s.id === id);
       if (!stop) return;
+      // A delivered stop opens in Drive (big button = Undeliver); a tap never changes it.
       if (stop.done) {
-        stop.done = false;
-        delete stop.deliveredAt;
-        delete stop.splitMs;
+        showDeliveredStopInDrive(stop.id);
+        return;
       }
       state.activeStopId = stop.id;
       saveState();
@@ -1280,21 +1370,6 @@ function renderStopsView() {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
       openEditModal(btn.dataset.checkAddr);
-    });
-  });
-
-  listEl.querySelectorAll('[data-reopen]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const st = state.stops.find((s) => s.id === btn.dataset.reopen);
-      if (st) {
-        st.done = false;
-        delete st.deliveredAt;
-        delete st.splitMs;
-        ensureValidActiveStop();
-        saveState();
-        renderAll();
-        showToast(`Undelivered ${parseDisplayAddress(st.rawAddress).houseNumber} — back on the route`);
-      }
     });
   });
 
@@ -1699,10 +1774,11 @@ function initOrUpdateMap() {
         </div>
       `;
       item.querySelector('[data-act="hud"]')?.addEventListener('click', () => {
+        // A delivered stop opens in Drive (big button = Undeliver); the map never changes it.
         if (stop.done) {
-          stop.done = false;
-          delete stop.deliveredAt;
-          delete stop.splitMs;
+          leafletMap?.closePopup();
+          showDeliveredStopInDrive(stop.id);
+          return;
         }
         state.activeStopId = stop.id;
         saveState();
@@ -2702,7 +2778,9 @@ function initApp() {
         }
       }
 
-      // Verify not-yet-checked addresses first (lookup module), then order (optimization module)
+      // Verify not-yet-checked addresses first (lookup module), then order (optimization module).
+      // verifyStops waits for any check already running, so nothing is looked up twice.
+      if (optStatus) optStatus.textContent = 'Checking addresses...';
       await verifyStops(state.stops, {
         onProgress: (d, t) => {
           if (optStatus) optStatus.textContent = `Checking addresses ${d}/${t}...`;
@@ -2722,7 +2800,11 @@ function initApp() {
         }
       });
 
-      state.stops = result.reorderedStops;
+      // Stops added while optimizing go at the end; stops deleted meanwhile stay deleted.
+      const stillThere = new Set(state.stops);
+      const ordered = result.reorderedStops.filter((s) => stillThere.has(s));
+      const addedMeanwhile = state.stops.filter((s) => !result.reorderedStops.includes(s));
+      state.stops = [...ordered, ...addedMeanwhile];
       const firstPending = state.stops.find((s) => !s.done);
       state.activeStopId = firstPending ? firstPending.id : null;
       saveState();

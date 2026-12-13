@@ -3,7 +3,7 @@
 A free, offline-capable Progressive Web App (PWA) for delivery drivers, built for an Android phone on a dash mount. Load your stops by voice while you load the car, put them in a good order, then drive the route from a big, high-contrast heads-up display.
 
 **Live app:** https://stupendous-kleicha-0e6276.netlify.app/
-**Current version:** v1.27
+**Current version:** v1.28
 
 ---
 
@@ -14,7 +14,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Package count and car zones** on every stop: `FRONT`, `BACK L`, `BACK R`, `BACK`, `TRUNK`. A stop with several packages can have each one in a different zone (e.g. 1 FRONT + 2 TRUNK). Tap a zone chip on the HUD to place packages quickly.
 - **Up Next card** showing the following stop, with a **Same Street** highlight when it's on the same street as the current one.
 - **Progress strip:** compact icons for stop number (📍 3/21), stops left (⚑), packages left (📦) and a live shift timer (🕒).
-- **Delivered →** marks the stop done (with vibration) and moves to the next one. To put a delivered stop back, use **Undeliver** on it in the Stops list. **← Previous** steps back.
+- **Delivered →** marks the stop done (with vibration) and moves to the next one. Delivered it by mistake, or need to go back? Tap the stop in the Stops list (or **Show in Drive** on its map pin): it opens in the Drive view with **↩ Undeliver** where **Delivered →** normally is. One tap puts it back as your current stop, ready for **Open Maps**. **← Previous** steps back.
 - **Screen Wake Lock** keeps the screen on while driving ("Awake" indicator in the header).
 - **Day / Night theme** toggle.
 - When every stop is done: **Save & Start New Shift**, and **Return to Hub ↗** if you saved a return hub.
@@ -28,7 +28,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
   - Tones and vibration confirm each add and undo.
 - **Manual:** type an address, or use the keyboard's own mic to dictate.
 - **Confirm each address** (optional, in Settings): every new stop opens a popup to check the address, zones, package count and note before it's added.
-- **Address check (v1.24):** every new stop is looked up: Photon and Nominatim (free) first, then Google with your own key (see below). A stop is **verified** only when the same house number on the same street comes back (a street-only or range estimate doesn't count). Verified stops get a pin and join Optimize. Others get a light red row and **⚠ Not verified**: tap it to pick Google's suggestion, fix the address, or **📍 Place on Map** (drag the pin to the house). Typing an address shows Google suggestions as you type.
+- **Address check (v1.24):** every new stop is looked up: Photon and Nominatim (free) first, then Google with your own key (see below). A stop is **verified** only when the same house number on the same street comes back (a street-only or range estimate doesn't count). Verified stops get a pin and join Optimize. Others get a light red row and **⚠ Not verified**: tap it to pick Google's suggestion, fix the address, or **📍 Place on Map** (drag the pin to the house). Typing an address shows Google suggestions as you type. Each Google request has a 4-second limit: if Google doesn't answer in time the stop is marked not verified and you can fix or place it yourself. Address checks run one at a time (Optimize waits for a check that's already running), so no stop is looked up twice.
 - **Navigation never depends on the lookup:** Maps / Waze / Batch get just the house number and street (no ZIP, unit or coordinates) and find the house themselves.
 - **Duplicate detection:** adding an address that's already on the route asks whether it's another package for that stop (+1) instead of a new stop.
 - **Route City / ZIP** box (or the GPS button to fill it from your location) so short addresses are found in the right town. Only the city and state are added to addresses (v1.24): the box's ZIP is where you were when it was set, and a wrong ZIP made Google Maps / Waze fail to find a street.
@@ -48,7 +48,7 @@ A free, offline-capable Progressive Web App (PWA) for delivery drivers, built fo
 - **Batch Next 10 ↗ / Batch First 10 ↗:** opens up to 10 stops as one chained Google Maps route.
 
 ### Stops, map and shift log
-- **Stops** tab: full list with package totals, edit (address, zones, package count, note), delete, **Undeliver** a delivered stop, and drag to reorder.
+- **Stops** tab: full list with package totals, edit (address, zones, package count, note), delete, and drag to reorder. Delivered stops show ✓; tapping one opens it in the Drive view, where **↩ Undeliver** puts it back on the route (a tap on its own never changes it).
 - **Preview** tab: map (Leaflet + OpenStreetMap) with numbered pins for every verified stop; each pin can show the stop in Drive or open it in Maps/Waze. Stops at the same spot (e.g. units in one building) share one pin labelled with all their numbers (e.g. `4,5` or `7+3`). The map button checks addresses not yet checked, or re-checks the ⚠ ones. **📍 Place on Map** (from a not-verified stop) shows a draggable pin here.
 - **New Shift** saves the finished route to the **Log** and clears it; **Reset Shift** clears without saving.
 - **Log** tab: one card per shift with date, time window, carrier, area, total time, average time between deliveries, delivered/incomplete counts and packages. **Details** shows each stop with its delivery time and split.

@@ -1843,15 +1843,18 @@ svg.icon {
 .key-row { display: flex; gap: 8px; }
 .key-row .text-input { flex: 1; }
 
-.undeliver-btn {
-  border: 1px solid var(--done-green);
-  background: transparent;
+/* Drive view showing a delivered stop: big Undeliver button and a "✓ Delivered" label */
+.btn-undeliver {
+  background: var(--zone-amber);
+  color: var(--zone-amber-fg);
+}
+.hud-label-delivered {
   color: var(--done-green);
-  font-weight: 800;
-  font-size: 0.72rem;
-  padding: 6px 8px;
-  cursor: pointer;
-  white-space: nowrap;
+}
+
+/* The hidden attribute always wins, even over classes that set display (e.g. .btn) */
+[hidden] {
+  display: none !important;
 }
 
 /* Not verified stops: light red row */

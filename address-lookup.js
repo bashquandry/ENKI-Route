@@ -44,6 +44,7 @@ const PLACES_BASE = 'https://places.googleapis.com/v1';
 const PHOTON_TIMEOUT_MS = 2500;
 const NOMINATIM_TIMEOUT_MS = 3200;
 const NOMINATIM_GAP_MS = 1050; // Nominatim's usage policy: at most 1 request per second
+const GOOGLE_TIMEOUT_MS = 4000; // per Google request; slower = "not found" (stop becomes not verified)
 const MAX_KM_FROM_AREA = 60; // a "match" farther than this from where we are is the wrong town
 
 let googleKey = '';
@@ -220,8 +221,23 @@ async function viaNominatim(raw, want, text, near) {
   return null;
 }
 
+/**
+ * Every Google request goes through here, with a time limit, so a stalled request on weak
+ * signal can't hold up the address checks queued behind it. A timeout throws (callers treat
+ * it as "not found"); it is not a refusal, so it doesn't change googleProblem().
+ */
 async function placesFetch(url, init) {
-  const res = await fetch(url, init);
+  let res;
+  try {
+    res = await fetchWithTimeout(url, init, GOOGLE_TIMEOUT_MS);
+  } catch (err) {
+    if (err?.name === 'AbortError' || err?.name === 'TimeoutError') {
+      const timeout = new Error('Google took too long to answer');
+      timeout.timeout = true;
+      throw timeout;
+    }
+    throw err;
+  }
   let data = null;
   try { data = await res.json(); } catch { data = null; }
   if (!res.ok) {
