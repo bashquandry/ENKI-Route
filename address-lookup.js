@@ -46,8 +46,10 @@ const NOMINATIM_TIMEOUT_MS = 3200;
 const NOMINATIM_GAP_MS = 1050; // Nominatim's usage policy: at most 1 request per second
 const GOOGLE_TIMEOUT_MS = 4000; // per Google request; slower = "not found" (stop becomes not verified)
 const MAX_KM_FROM_AREA = 60; // a "match" farther than this from where we are is the wrong town
+const MAX_SUGGESTION_KM = 60; // Google suggestions farther from the driver than this are dropped
 
 let googleKey = '';
+let lastGoogleError = ''; // see googleProblem()
 let suggestSession = '';
 let nominatimChain = Promise.resolve();
 const areaCenterCache = new Map();
@@ -250,8 +252,6 @@ async function placesFetch(url, init) {
   return data;
 }
 
-const MAX_SUGGESTION_KM = 60; // suggestions farther from the driver than this are dropped
-
 async function googleAutocomplete(text, near, sessionToken, { addressesOnly = true } = {}) {
   const body = { input: text, includedRegionCodes: ['us'], languageCode: 'en' };
   if (sessionToken) body.sessionToken = sessionToken;
@@ -420,7 +420,6 @@ export async function testGoogleKey() {
 }
 
 /** Google's last refusal message (bad key, site not allowed, quota), or '' if the last call worked. */
-let lastGoogleError = '';
 export function googleProblem() {
   return lastGoogleError;
 }
@@ -502,19 +501,23 @@ export async function detectArea(lat, lon) {
   throw new Error('Could not detect the town from GPS.');
 }
 
-/** Center of the Route City area (cached), used to keep lookups near where we are. */
+/**
+ * Center of the Route City area, used to keep lookups near where we are. Cached; a failed
+ * lookup is remembered for a few minutes too, so a batch of stops doesn't ask again for every
+ * stop (each ask waits in Nominatim's 1-per-second line).
+ */
+const AREA_CENTER_RETRY_MS = 5 * 60 * 1000;
 export async function areaCenter(areaLabel) {
   const hint = areaHint(areaLabel);
   if (!hint.includes(',')) return null; // no town in it (just a state): its center is no help
   const key = hint.toLowerCase();
-  if (areaCenterCache.has(key)) return areaCenterCache.get(key);
+  const cached = areaCenterCache.get(key);
+  if (cached && (cached.center || Date.now() < cached.retryAt)) return cached.center;
   const result = await nominatimQueued(
     `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(hint)}&countrycodes=us&limit=1`
   );
   const center = Array.isArray(result) && result[0] ? { lat: parseFloat(result[0].lat), lon: parseFloat(result[0].lon) } : null;
-  if (center && Number.isFinite(center.lat)) {
-    areaCenterCache.set(key, center);
-    return center;
-  }
-  return null;
+  const found = center && Number.isFinite(center.lat) ? center : null;
+  areaCenterCache.set(key, { center: found, retryAt: Date.now() + AREA_CENTER_RETRY_MS });
+  return found;
 }

@@ -159,3 +159,14 @@ test('Settings Test counts any Google answer (the test address can come back as 
   assert.equal(await L.testGoogleKey(), 1);
   L.setGoogleMapsKey('');
 });
+
+test('Route City center that cannot be found is asked once per batch, not once per stop', async () => {
+  let areaAsks = 0;
+  responders = {
+    photon: () => ({ body: { features: [] } }),
+    nominatim: (u) => { if (u.includes('limit=1')) areaAsks++; return { body: [] }; } // limit=1 = the area-center request
+  };
+  const items = [1, 2, 3, 4].map((i) => ({ id: `s${i}`, rawAddress: `${i}00 N Elm St` }));
+  await L.lookupAddresses(items, { areaLabel: 'Sampleville, AZ', near: null });
+  assert.equal(areaAsks, 1);
+});

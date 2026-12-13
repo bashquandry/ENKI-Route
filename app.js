@@ -57,13 +57,14 @@ const CARRIER_COLORS = {
   'Courier': '#94a3b8'
 };
 
+// Demo stops come already verified (source 'demo'), so their pins never depend on a live lookup.
 const SAMPLE_STOPS = [
-  { rawAddress: '8120 E Florentine Rd', zone: 'FRONT', pkgZones: ['FRONT', 'TRUNK'], note: 'Porch pillar', packages: 2, lat: 34.5994, lon: -112.3156, geocodedQuery: '8120 E Florentine Rd, Prescott Valley, AZ 86314' },
-  { rawAddress: '8183 E Florentine Rd', zone: 'FRONT', note: '', packages: 1, lat: 34.5991, lon: -112.3141, geocodedQuery: '8183 E Florentine Rd, Prescott Valley, AZ 86314' },
-  { rawAddress: '7501 E Civic Cir', zone: 'BACK L', note: 'Shelf #2410', packages: 1, lat: 34.6024, lon: -112.3278, geocodedQuery: '7501 E Civic Cir, Prescott Valley, AZ 86314' },
-  { rawAddress: '3264 N Glassford Hill Rd, Ste B', zone: 'BACK R', note: 'Side entrance', packages: 3, lat: 34.6038, lon: -112.3335, geocodedQuery: '3264 N Glassford Hill Rd, Prescott Valley, AZ 86314' },
-  { rawAddress: '7840 E Lakeshore Dr', zone: 'TRUNK', note: 'Heavy box', packages: 1, lat: 34.5960, lon: -112.3214, geocodedQuery: '7840 E Lakeshore Dr, Prescott Valley, AZ 86314' },
-  { rawAddress: '3787 N Robert Rd', zone: 'TRUNK', note: '', packages: 1, lat: 34.6098, lon: -112.3159, geocodedQuery: '3787 N Robert Rd, Prescott Valley, AZ 86314' }
+  { rawAddress: '8120 E Florentine Rd', zone: 'FRONT', pkgZones: ['FRONT', 'TRUNK'], note: 'Porch pillar', packages: 2, lat: 34.5994, lon: -112.3156, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '8183 E Florentine Rd', zone: 'FRONT', note: '', packages: 1, lat: 34.5991, lon: -112.3141, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '7501 E Civic Cir', zone: 'BACK L', note: 'Shelf #2410', packages: 1, lat: 34.6024, lon: -112.3278, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '3264 N Glassford Hill Rd, Ste B', zone: 'BACK R', note: 'Side entrance', packages: 3, lat: 34.6038, lon: -112.3335, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '7840 E Lakeshore Dr', zone: 'TRUNK', note: 'Heavy box', packages: 1, lat: 34.5960, lon: -112.3214, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' },
+  { rawAddress: '3787 N Robert Rd', zone: 'TRUNK', note: '', packages: 1, lat: 34.6098, lon: -112.3159, geoPrecision: 'house', addrCheck: 'ok', addrSource: 'demo' }
 ];
 
 const SUN_SVG = `<svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>`;
@@ -480,15 +481,7 @@ async function offerMergeDuplicateStops() {
     for (const dup of rest) {
       zones = zones.concat(getPkgZones(dup));
       if (dup.note && !note.includes(dup.note)) note = note ? `${note} · ${dup.note}` : dup.note;
-      if (typeof keep.lat !== 'number' && typeof dup.lat === 'number') {
-        keep.lat = dup.lat;
-        keep.lon = dup.lon;
-        keep.geocodedQuery = dup.geocodedQuery;
-        keep.geoPrecision = dup.geoPrecision;
-        keep.addrCheck = dup.addrCheck;
-        keep.addrSource = dup.addrSource;
-        keep.verifiedAddress = dup.verifiedAddress;
-      }
+      if (!locationOf(keep) && locationOf(dup)) copyLocation(dup, keep);
       removeIds.add(dup.id);
     }
     syncStopPackages(keep, zones);
@@ -558,14 +551,19 @@ function lookupContext() {
   };
 }
 
+const LOCATION_FIELDS = ['lat', 'lon', 'geoPrecision', 'addrCheck', 'addrSource', 'verifiedAddress'];
+
 function clearStopLocation(stop) {
-  delete stop.lat;
-  delete stop.lon;
-  delete stop.geoPrecision;
-  delete stop.geocodedQuery;
-  delete stop.addrCheck;
-  delete stop.addrSource;
-  delete stop.verifiedAddress;
+  for (const f of LOCATION_FIELDS) delete stop[f];
+  delete stop.geocodedQuery; // field from before v1.24
+}
+
+/** Give `to` the location (and verified state) of `from`, e.g. when merging duplicate stops. */
+function copyLocation(from, to) {
+  clearStopLocation(to);
+  for (const f of LOCATION_FIELDS) {
+    if (from?.[f] !== undefined && from[f] !== null && from[f] !== '') to[f] = from[f];
+  }
 }
 
 function applyLookupResult(stop, result) {
@@ -735,15 +733,9 @@ async function addStopsWithDuplicateCheck(newItems) {
       note: item.note || '',
       packages: Math.max(1, parseInt(item.packages, 10) || 1),
       pkgZones: Array.isArray(item.pkgZones) ? item.pkgZones : undefined,
-      done: false,
-      lat: typeof item.lat === 'number' ? item.lat : undefined,
-      lon: typeof item.lon === 'number' ? item.lon : undefined,
-      geocodedQuery: item.geocodedQuery || undefined,
-      geoPrecision: item.geoPrecision || undefined,
-      addrCheck: item.addrCheck || undefined,
-      addrSource: item.addrSource || undefined,
-      verifiedAddress: item.verifiedAddress || undefined
+      done: false
     };
+    copyLocation(item, newStop); // a picked Google suggestion (or demo stop) arrives already verified
     syncStopPackages(newStop);
     state.stops.push(newStop);
     newlyCreatedStops.push(newStop);
@@ -1314,16 +1306,16 @@ function renderStopsView() {
       const disp = parseDisplayAddress(stop.rawAddress, state.areaLabel);
 
       return `
-        <div class="stop-row ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''} ${isUnverified(stop) ? 'unverified' : ''}" data-stop-id="${stop.id}" data-pending="${!stop.done}">
+        <div class="stop-row ${isCurrent ? 'current' : ''} ${stop.done ? 'done' : ''} ${isUnverified(stop) ? 'unverified' : ''}" data-stop-id="${escapeHtml(stop.id)}" data-pending="${!stop.done}">
           ${!stop.done ? `
-            <div class="drag-zone" data-drag-zone="${stop.id}" title="Drag to reorder">
+            <div class="drag-zone" data-drag-zone="${escapeHtml(stop.id)}" title="Drag to reorder">
               <span class="drag-handle">${GRIP_SVG}</span>
               <div class="stop-num-badge">${idx + 1}</div>
             </div>
           ` : `
             <div class="stop-num-badge">✓</div>
           `}
-          <div class="stop-row-body" data-select-stop="${stop.id}">
+          <div class="stop-row-body" data-select-stop="${escapeHtml(stop.id)}">
             <div class="stop-row-addr">${escapeHtml(disp.houseNumber)} ${escapeHtml(disp.streetName)}</div>
             <div class="stop-row-sub">
               ${renderPkgBadge(stop.packages || 1, true)}
@@ -1334,8 +1326,8 @@ function renderStopsView() {
             </div>
           </div>
           <div class="stop-row-actions">
-            ${isUnverified(stop) ? `<button class="addr-check-chip" data-check-addr="${stop.id}" title="Address not verified — tap to fix" aria-label="Address not verified" type="button">⚠</button>` : ''}
-            <button class="mini-btn" data-edit="${stop.id}" title="Edit Stop" type="button">•••</button>
+            ${isUnverified(stop) ? `<button class="addr-check-chip" data-check-addr="${escapeHtml(stop.id)}" title="Address not verified — tap to fix" aria-label="Address not verified" type="button">⚠</button>` : ''}
+            <button class="mini-btn" data-edit="${escapeHtml(stop.id)}" title="Edit Stop" type="button">•••</button>
           </div>
         </div>
       `;
@@ -1875,7 +1867,7 @@ function renderShiftLogs() {
       const avgGapLabel = hasAvgGap ? formatDuration(log.avgBetweenMs) : '';
 
       return `
-        <div class="log-card" data-log-id="${log.id}">
+        <div class="log-card" data-log-id="${escapeHtml(log.id)}">
           <div class="log-card-header">
             <div>
               <div class="log-date">${escapeHtml(dateStr)}${windowStr ? ` · ${escapeHtml(windowStr)}` : ''}</div>
@@ -1885,8 +1877,8 @@ function renderShiftLogs() {
               </div>
             </div>
             <div style="display:flex; gap:6px;">
-              <button class="text-action-btn" data-toggle-log="${log.id}" type="button">Details</button>
-              <button class="text-action-btn" style="color:var(--danger);" data-delete-log="${log.id}" type="button">Delete</button>
+              <button class="text-action-btn" data-toggle-log="${escapeHtml(log.id)}" type="button">Details</button>
+              <button class="text-action-btn" style="color:var(--danger);" data-delete-log="${escapeHtml(log.id)}" type="button">Delete</button>
             </div>
           </div>
 
@@ -1898,7 +1890,7 @@ function renderShiftLogs() {
             <span class="log-stat-pill" style="color:var(--pkg-violet);">${log.totalPackages || log.totalStops} Pkgs</span>
           </div>
 
-          <div id="log-details-${log.id}" class="log-stops-details">
+          <div id="log-details-${escapeHtml(log.id)}" class="log-stops-details">
             ${log.startedAt ? `<div style="font-size:0.75rem; color:var(--text-muted); padding:2px 4px;">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
             ${(log.stops || [])
               .map((s, idx) => {
@@ -2099,7 +2091,7 @@ function renderBackupStatus() {
     : 'No backup yet';
 }
 
-/** Download route + shift history + settings as one JSON file (Gemini key left out). */
+/** Download route + shift history + settings as one JSON file (Gemini and Google keys left out). */
 function downloadBackup() {
   saveState();
   saveLogs();
@@ -2167,7 +2159,7 @@ async function restoreFromBackupFile(file) {
   const when = typeof backup.createdAt === 'number' ? formatBackupTime(backup.createdAt) : 'unknown date';
   const ok = await openConfirmDialog({
     title: 'Restore Backup?',
-    message: `Backup from ${when}\n${stopCount} stop${stopCount === 1 ? '' : 's'} · ${backup.logs.length} shift log${backup.logs.length === 1 ? '' : 's'}\n\nThis replaces your current route, shift history and settings. Your Gemini key stays as it is.`,
+    message: `Backup from ${when}\n${stopCount} stop${stopCount === 1 ? '' : 's'} · ${backup.logs.length} shift log${backup.logs.length === 1 ? '' : 's'}\n\nThis replaces your current route, shift history and settings. Your Gemini and Google keys stay as they are.`,
     confirmLabel: 'Restore',
     danger: true
   });
@@ -2185,9 +2177,7 @@ async function restoreFromBackupFile(file) {
 }
 
 async function loadDemoRoute() {
-  if (!state.areaLabel || state.areaLabel.includes('Boise')) {
-    state.areaLabel = 'Prescott Valley, AZ 86314';
-  }
+  if (!state.areaLabel) state.areaLabel = 'Prescott Valley, AZ';
   await addStopsWithDuplicateCheck(SAMPLE_STOPS);
   document.getElementById('settings-modal')?.classList.remove('open');
   switchView('drive');
@@ -2228,7 +2218,7 @@ function resetAddressAssist(stop, { autoSuggest = false } = {}) {
   const placeBtn = document.getElementById('edit-place-on-map-btn');
   if (placeBtn) placeBtn.hidden = !stop || stop.done;
   if (stop?.addrCheck === 'ok') {
-    const by = { google: ' by Google', manual: ' (placed on map)' }[stop.addrSource] || '';
+    const by = { google: ' by Google', manual: ' (placed on map)', demo: ' (demo stop)' }[stop.addrSource] || '';
     setAddrStatus(`✓ Address verified${by}`, 'ok');
   } else if (stop?.addrCheck === 'review') {
     setAddrStatus(
@@ -2495,7 +2485,8 @@ function initApp() {
     state.areaLabel = areaInput.value.trim();
     saveState();
     renderAll();
-    scheduleBackgroundGeocode(state.stops);
+    // A corrected Route City can fix stops that failed with the old one: re-check ⚠ stops too
+    scheduleBackgroundGeocode(state.stops, { recheck: true });
   });
 
   const detectGpsBtn = document.getElementById('detect-gps-btn');
@@ -2868,7 +2859,7 @@ function initApp() {
 
   // Address suggestions as you type (Google, only when a key is set)
   document.getElementById('edit-addr-input')?.addEventListener('input', (e) => {
-    if (addrPick && e.target.value.trim() !== addrPick.rawAddress) {
+    if (addrPick && e.target.value.trim() !== addrPick.matchedAddress) {
       addrPick = null;
       setAddrStatus('');
     }
@@ -2930,16 +2921,7 @@ function initApp() {
         note: newNote,
         packages: editingPkgZones.length
       };
-      if (pick) {
-        Object.assign(item, {
-          lat: pick.lat,
-          lon: pick.lon,
-          geoPrecision: 'house',
-          addrCheck: 'ok',
-          addrSource: pick.source,
-          verifiedAddress: pick.matchedAddress
-        });
-      }
+      if (pick) applyLookupResult(item, pick);
       const { added, merged } = await addStopsWithDuplicateCheck([item]);
       if (added > 0 || merged > 0) {
         playFeedbackTone('add');

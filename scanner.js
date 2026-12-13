@@ -1,5 +1,5 @@
-// Camera / Photo OCR Scanner (Built-in Free Tesseract.js + Optional Free Gemini Vision)
-// and Continuous Rapid-Fire Voice Input for hands-free car loading
+// Hands-free voice loader (VoiceStopLoader) and feedback tones — in use.
+// Photo OCR scanner (Tesseract.js, or Gemini with the driver's key) — Scan tab is turned off (see TODO.md).
 
 import { extractAddressesFromOCRText, parseVoiceOrRawLine } from './address-utils.js';
 
@@ -188,11 +188,17 @@ Include apartment/suite/unit in rawAddress if visible, and city/state/zip ONLY i
 /**
  * Play a short crisp confirmation tone so the driver gets audio feedback during hands-free voice loading.
  */
+// One shared audio context: browsers limit how many can exist, so a new one per beep can stop
+// the beeps (and log warnings) partway through a long voice-loading session.
+let toneCtx = null;
+
 export function playFeedbackTone(type = 'add') {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!toneCtx || toneCtx.state === 'closed') toneCtx = new AudioCtx();
+    const ctx = toneCtx;
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.connect(gain);
@@ -220,7 +226,6 @@ export function playFeedbackTone(type = 'add') {
       osc.start();
       osc.stop(ctx.currentTime + 0.18);
     }
-    setTimeout(() => ctx.close().catch(() => {}), 350);
   } catch {
     // Ignore audio context blocks
   }
