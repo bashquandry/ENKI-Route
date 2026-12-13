@@ -1864,16 +1864,9 @@ function renderShiftLogs() {
       return `
         <div class="log-card" data-log-id="${escapeHtml(log.id)}">
           <div class="log-card-header">
-            <div>
-              <div class="log-date">${escapeHtml(dateStr)}${windowStr ? ` · ${escapeHtml(windowStr)}` : ''}</div>
-              <div class="log-meta">
-                ${log.carrier && log.carrier !== 'None' ? `${escapeHtml(log.carrier)}` : 'Route'}
-                ${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
-              </div>
-            </div>
-            <div class="log-card-actions">
-              <button class="text-action-btn" data-toggle-log="${escapeHtml(log.id)}" type="button">Details</button>
-              <button class="text-action-btn tone-danger" data-delete-log="${escapeHtml(log.id)}" type="button">Delete</button>
+            <div class="log-date">${escapeHtml(dateStr)}</div>
+            <div class="log-meta">
+              ${windowStr ? `${escapeHtml(windowStr)} · ` : ''}${log.carrier && log.carrier !== 'None' ? `${escapeHtml(log.carrier)}` : 'Route'}${log.areaLabel ? ` · ${escapeHtml(log.areaLabel)}` : ''}
             </div>
           </div>
 
@@ -1883,6 +1876,12 @@ function renderShiftLogs() {
             <span class="log-stat-pill tone-green">${log.deliveredStops}/${log.totalStops} Delivered</span>
             ${incomplete > 0 ? `<span class="log-stat-pill tone-amber">${incomplete} Incomplete</span>` : ''}
             <span class="log-stat-pill tone-violet">${log.totalPackages || log.totalStops} Pkgs</span>
+          </div>
+
+          <!-- Actions on their own row, so the title has the full width -->
+          <div class="log-card-actions">
+            <button class="text-action-btn" data-toggle-log="${escapeHtml(log.id)}" type="button">Details</button>
+            <button class="text-action-btn tone-danger" data-delete-log="${escapeHtml(log.id)}" type="button">Delete</button>
           </div>
 
           <div id="log-details-${escapeHtml(log.id)}" class="log-stops-details">

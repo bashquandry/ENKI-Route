@@ -1265,9 +1265,7 @@ svg.icon {
 
 .log-card-header {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
 }
 
 .log-date {
@@ -1901,6 +1899,7 @@ svg.icon {
 .zone-text {
   color: var(--zone-amber);
   font-weight: 700;
+  white-space: nowrap;
 }
 
 /* Drive: the Up Next card when there is no next stop */
@@ -2031,7 +2030,10 @@ svg.icon {
 .log-empty .helper-hint { margin-top: 4px; }
 .log-card-actions {
   display: flex;
+  justify-content: space-between;
   gap: 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--divider);
 }
 .log-shift-start {
   font-size: 0.75rem;
@@ -2051,7 +2053,9 @@ svg.icon {
 .log-stop-mark { margin-right: 5px; }
 .log-stop-sub {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap; /* the zone drops below the delivery time on narrow screens */
+  column-gap: 6px;
+  row-gap: 2px;
   align-items: center;
   margin-top: 2px;
   padding-left: 16px;
