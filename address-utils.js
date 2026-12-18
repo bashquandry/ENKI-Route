@@ -469,8 +469,11 @@ function placeIdOf(stop) {
 /**
  * Single-stop link: Google Maps search (`/maps/search/?api=1&query=`, plus `query_place_id` when
  * the stop has a Google Place ID: Google goes to that exact place and uses the text only if it
- * can't find the ID), Android auto-start (`google.navigation:q=`, which takes no Place ID) when
- * useDirectIntent is on, or Waze (`waze.com/ul?q=…&navigate=yes`; Waze has no Place IDs).
+ * can't find the ID), or Waze (`waze.com/ul?q=…&navigate=yes`; Waze has no Place IDs).
+ * Auto-start (useDirectIntent): a stop with a Place ID gets a Directions link with
+ * `destination_place_id` and `dir_action=navigate` (starts turn-by-turn, v1.32). The old Android
+ * `google.navigation:q=` link takes no Place ID, and on 2026-12-18 it sent a Google-picked
+ * "2905 W Spirit Ln, Prescott" stop to Spirit Trail in Sedona. Stops without a Place ID keep it.
  */
 export function buildSingleStopMapsUrl(stop, areaLabel = '', options = {}) {
   const dest = navDestination(stop, areaLabel);
@@ -483,10 +486,13 @@ export function buildSingleStopMapsUrl(stop, areaLabel = '', options = {}) {
     return `https://waze.com/ul?q=${encodeURIComponent(dest)}&navigate=yes`;
   }
 
+  const pid = placeIdOf(stop);
   if (useDirectIntent) {
+    if (pid) {
+      return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}&destination_place_id=${encodeURIComponent(pid)}&travelmode=driving&dir_action=navigate`;
+    }
     return `google.navigation:q=${encodeURIComponent(dest)}&mode=d`;
   }
-  const pid = placeIdOf(stop);
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(dest)}${pid ? `&query_place_id=${encodeURIComponent(pid)}` : ''}`;
 }
 

@@ -61,10 +61,17 @@ test('Google Maps link adds the Place ID when the stop has one', () => {
   );
 });
 
-test('Waze and auto-start never get a Place ID', () => {
+test('Waze never gets a Place ID', () => {
   const stop = { rawAddress: '2900 W Spirit Ln', placeId: PID };
   assert.ok(!buildSingleStopMapsUrl(stop, 'Prescott, AZ', { navApp: 'waze' }).includes(PID));
-  assert.ok(!buildSingleStopMapsUrl(stop, 'Prescott, AZ', { useDirectIntent: true }).includes(PID));
+  assert.ok(!buildSingleStopMapsUrl(stop, 'Prescott, AZ', { navApp: 'waze', useDirectIntent: true }).includes(PID));
+});
+
+test('Auto-start with a Place ID: Directions link that starts navigation', () => {
+  assert.equal(
+    buildSingleStopMapsUrl({ rawAddress: '2905 W Spirit Ln, Prescott, AZ 86305', placeId: PID }, '', { useDirectIntent: true }),
+    `https://www.google.com/maps/dir/?api=1&destination=2905%20W%20Spirit%20Ln%2C%20Prescott%2C%20AZ&destination_place_id=${PID}&travelmode=driving&dir_action=navigate`
+  );
 });
 
 test('A malformed Place ID is ignored', () => {
