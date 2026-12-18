@@ -78,7 +78,7 @@ test('Google fallback: exact house → verified with Google address; key sent in
   };
   const r = await L.lookupAddress('8331 North Sage Vista', ctx);
   assert.equal(sentKey, 'AIzaTEST');
-  assert.deepEqual(r, { verified: true, lat: 34.668, lon: -112.318, matchedAddress: '8331 N Sage Vista, Prescott Valley, AZ 86315', source: 'google' });
+  assert.deepEqual(r, { verified: true, lat: 34.668, lon: -112.318, matchedAddress: '8331 N Sage Vista, Prescott Valley, AZ 86315', placeId: 'p1', source: 'google' });
   L.setGoogleMapsKey('');
 });
 

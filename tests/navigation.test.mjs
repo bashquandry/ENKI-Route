@@ -51,3 +51,35 @@ test('Batch link', () => {
     'https://www.google.com/maps/dir/?api=1&origin=34.600000%2C-112.300000&destination=7191%20E%20Rogue%20Ln%2C%20Prescott%20Valley%2C%20AZ&travelmode=driving&waypoints=8117%20N%20Sunset%20Ridge%2C%20Prescott%20Valley%2C%20AZ'
   );
 });
+
+const PID = 'ChIJ1234567890abcdefXYZ';
+
+test('Google Maps link adds the Place ID when the stop has one', () => {
+  assert.equal(
+    buildSingleStopMapsUrl({ rawAddress: '2900 W Spirit Ln', placeId: PID }, 'Prescott, AZ', { navApp: 'google' }),
+    `https://www.google.com/maps/search/?api=1&query=2900%20W%20Spirit%20Ln%2C%20Prescott%2C%20AZ&query_place_id=${PID}`
+  );
+});
+
+test('Waze and auto-start never get a Place ID', () => {
+  const stop = { rawAddress: '2900 W Spirit Ln', placeId: PID };
+  assert.ok(!buildSingleStopMapsUrl(stop, 'Prescott, AZ', { navApp: 'waze' }).includes(PID));
+  assert.ok(!buildSingleStopMapsUrl(stop, 'Prescott, AZ', { useDirectIntent: true }).includes(PID));
+});
+
+test('A malformed Place ID is ignored', () => {
+  assert.ok(!buildSingleStopMapsUrl({ rawAddress: '2900 W Spirit Ln', placeId: 'x&y=1' }, '', { navApp: 'google' }).includes('place_id'));
+});
+
+test('Batch link: destination and waypoint Place IDs', () => {
+  const gps = { lat: 34.6, lon: -112.3 };
+  const a = { rawAddress: '8117 N Sunset Ridge', placeId: `${PID}A` };
+  const b = { rawAddress: '7191 E Rogue Ln', placeId: `${PID}B` };
+  const c = { rawAddress: '123 Main St' };
+  const all = buildBatchMapsUrl([a, b], area, gps);
+  assert.ok(all.includes(`&destination_place_id=${PID}B`));
+  assert.ok(all.includes(`&waypoint_place_ids=${PID}A`));
+  const mixed = buildBatchMapsUrl([c, a, b], area, gps);
+  assert.ok(mixed.includes(`&destination_place_id=${PID}B`));
+  assert.ok(!mixed.includes('waypoint_place_ids'), 'only when every waypoint has one');
+});
