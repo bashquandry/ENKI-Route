@@ -56,6 +56,7 @@ no build step, no npm dependencies. Hosted on Netlify, deployed from `main`.
   lookups, with one exception: Google Maps links also send the stop's Google Place ID (`stop.placeId`,
   saved only by a Google lookup or a picked Google suggestion) as `query_place_id` /
   `destination_place_id`, next to the address text, which Google uses if it can't find the ID. Waze
-  and Android auto-start never get it. `tests/navigation.test.mjs` pins their exact format: change those
+  never gets it; Android auto-start sends it through a Directions link with `dir_action=navigate`
+  (v1.32; stops without one still use `google.navigation:`). `tests/navigation.test.mjs` pins their exact format: change those
   expectations only after testing on a phone.
 - Before opening a pull request, run `node --test tests/*.test.mjs` (also runs on GitHub).
