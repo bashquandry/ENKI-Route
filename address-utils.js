@@ -417,27 +417,55 @@ export function isSameStreet(stopA, stopB, defaultArea = '') {
 }
 
 /**
- * NAVIGATION ADDRESS (agreed 2026-12-12): Google Maps and Waze get just the house number and
- * street, e.g. "8117 N Sunset Ridge". They search near the driver and offer choices when unsure.
- * No ZIP (a wrong ZIP made them fail), no unit, no coordinates (Waze then showed block ranges).
- * Deliberately separate from the address-lookup text, so lookup changes can't touch navigation.
+ * The Route City box, cut down to the town and state only.
+ * Its ZIP is dropped (GPS once filled in "Yavapai County, AZ 86341" — a Sedona PO Box ZIP — for
+ * Prescott Valley, and nothing matched), and so is a county name. "Yavapai County, AZ 86341" → "AZ".
  */
-export function navDestination(stop) {
+export function areaHint(areaLabel = '') {
+  const parts = String(areaLabel || '')
+    .split(',')
+    .map((p) => p.replace(/\b\d{5}(?:-\d{4})?\b/g, '').trim())
+    .filter((p) => p && !/\bcounty\b/i.test(p));
+  return parts.join(', ');
+}
+
+/**
+ * NAVIGATION ADDRESS: house number + street + town and state, e.g.
+ * "2900 W Spirit Ln, Prescott, AZ". No ZIP (a wrong ZIP made Maps fail), no unit, no coordinates
+ * (Waze then showed block ranges). Never depends on lookups.
+ * Changed 2026-12-17 after a field failure: with the street alone, Google Maps sent
+ * "2900 W Spirit Ln" to Spirit Trail in Sedona and a Thumb Butte Rd address to the road itself.
+ * The town comes from the address if it has one, otherwise from the Route City.
+ */
+export function navDestination(stop, areaLabel = '') {
   const raw = String(stop?.rawAddress || '').trim();
   if (!raw) return '';
   let street = raw.split(',')[0];
   street = street.replace(/\s+[A-Za-z]{2}\s+\d{5}(?:-\d{4})?\s*$/, '').replace(/\s+\d{5}(?:-\d{4})?\s*$/, '');
   street = stripUnitDesignators(street).replace(/\s{2,}/g, ' ').trim();
-  return street || raw;
+  if (!street) return raw;
+
+  // Town from the address itself ("…, Prescott, AZ 86305" or "… Prescott AZ 86305"), else Route City.
+  let ownTown = areaHint(parseDisplayAddress(raw).cityLine);
+  const inline = ownTown.match(/^([A-Za-z][A-Za-z\s]*?)\s+([A-Za-z]{2})$/);
+  if (inline && !raw.includes(',')) {
+    // "500 Iron Springs Rd Prescott AZ 86305": the town is still on the end of the street.
+    ownTown = `${inline[1]}, ${inline[2].toUpperCase()}`;
+    const tail = new RegExp(`\\s+${inline[1].replace(/\s+/g, '\\s+')}$`, 'i');
+    street = street.replace(tail, '').trim();
+  }
+  const routeTown = areaHint(areaLabel);
+  const isStateOnly = (t) => /^[A-Za-z]{2}$/.test(t.trim());
+  const town = ownTown && !isStateOnly(ownTown) ? ownTown : routeTown || ownTown;
+  return town ? `${street}, ${town}` : street;
 }
 
 /**
  * Single-stop link: Google Maps search (`/maps/search/?api=1&query=`), Android auto-start
  * (`google.navigation:q=`) when useDirectIntent is on, or Waze (`waze.com/ul?q=…&navigate=yes`).
- * `areaLabel` is unused (navigation never adds the Route City); kept so callers don't change.
  */
 export function buildSingleStopMapsUrl(stop, areaLabel = '', options = {}) {
-  const dest = navDestination(stop);
+  const dest = navDestination(stop, areaLabel);
   if (!dest) return 'https://www.google.com/maps';
 
   const navApp = options?.navApp || 'google';
@@ -460,7 +488,7 @@ export function buildSingleStopMapsUrl(stop, areaLabel = '', options = {}) {
  */
 export function buildBatchMapsUrl(stopsBatch, areaLabel = '', gpsCoords = null) {
   const valid = (stopsBatch || [])
-    .map((s) => navDestination(s))
+    .map((s) => navDestination(s, areaLabel))
     .filter(Boolean)
     .slice(0, 10);
 

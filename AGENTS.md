@@ -51,7 +51,7 @@ no build step, no npm dependencies. Hosted on Netlify, deployed from `main`.
   navigation or lookups. New units are split from text with `splitUnit`.
 - Unit words (Apt, Ste, Spc, Room, Box, …) live in one list, `UNIT_LABELS` in address-utils.js. Every
   unit check is built from it; never write another unit list. `tests/address-utils.test.mjs` checks each word.
-- Navigation links (Maps / Waze / Batch) use `navDestination` (house number + street only) and
+- Navigation links (Maps / Waze / Batch) use `navDestination` (house number + street + town, state; town from the address, else Route City; no ZIP) and
   must not depend on lookups. `tests/navigation.test.mjs` pins their exact format: change those
   expectations only after testing on a phone.
 - Before opening a pull request, run `node --test tests/*.test.mjs` (also runs on GitHub).

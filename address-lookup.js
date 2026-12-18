@@ -17,7 +17,7 @@
 // Never throws: any service error, timeout or block simply counts as "not found" for that service.
 // ---------------------------------------------------------------------------------------------
 
-import { parseDisplayAddress, streetGroupKey, stripUnitDesignators } from './address-utils.js';
+import { parseDisplayAddress, streetGroupKey, stripUnitDesignators, areaHint } from './address-utils.js';
 import { haversineKm, fetchWithTimeout, US_STATE_ABBREV_BY_NAME } from './common.js';
 
 /* =============================== Public interface ===============================
@@ -122,18 +122,8 @@ function joinAddress(streetLine, unit, city, st, zip) {
   return [`${streetLine}${unit ? ` ${unit}` : ''}`, city, [st, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
 }
 
-/**
- * The Route City box, cut down to what helps a lookup: the town and state only.
- * Its ZIP is dropped (GPS once filled in "Yavapai County, AZ 86341" — a Sedona PO Box ZIP — for
- * Prescott Valley, and nothing matched), and so is a county name. "Yavapai County, AZ 86341" → "AZ".
- */
-export function areaHint(areaLabel = '') {
-  const parts = String(areaLabel || '')
-    .split(',')
-    .map((p) => p.replace(/\b\d{5}(?:-\d{4})?\b/g, '').trim())
-    .filter((p) => p && !/\bcounty\b/i.test(p));
-  return parts.join(', ');
-}
+// areaHint now lives in address-utils.js (navigation uses it too); re-exported so callers don't change.
+export { areaHint };
 
 function lookupText(rawAddress, areaLabel) {
   const street = stripUnitDesignators(String(rawAddress || '').trim());
