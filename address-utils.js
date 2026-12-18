@@ -417,27 +417,63 @@ export function isSameStreet(stopA, stopB, defaultArea = '') {
 }
 
 /**
- * NAVIGATION ADDRESS (agreed 2026-12-12): Google Maps and Waze get just the house number and
- * street, e.g. "8117 N Sunset Ridge". They search near the driver and offer choices when unsure.
- * No ZIP (a wrong ZIP made them fail), no unit, no coordinates (Waze then showed block ranges).
- * Deliberately separate from the address-lookup text, so lookup changes can't touch navigation.
+ * The Route City box, cut down to the town and state only.
+ * Its ZIP is dropped (GPS once filled in "Yavapai County, AZ 86341" — a Sedona PO Box ZIP — for
+ * Prescott Valley, and nothing matched), and so is a county name. "Yavapai County, AZ 86341" → "AZ".
  */
-export function navDestination(stop) {
+export function areaHint(areaLabel = '') {
+  const parts = String(areaLabel || '')
+    .split(',')
+    .map((p) => p.replace(/\b\d{5}(?:-\d{4})?\b/g, '').trim())
+    .filter((p) => p && !/\bcounty\b/i.test(p));
+  return parts.join(', ');
+}
+
+/**
+ * NAVIGATION ADDRESS: house number + street + town and state, e.g.
+ * "2900 W Spirit Ln, Prescott, AZ". No ZIP (a wrong ZIP made Maps fail), no unit, no coordinates
+ * (Waze then showed block ranges). Never depends on lookups.
+ * Changed 2026-12-17 after a field failure: with the street alone, Google Maps sent
+ * "2900 W Spirit Ln" to Spirit Trail in Sedona and a Thumb Butte Rd address to the road itself.
+ * The town comes from the address if it has one, otherwise from the Route City.
+ */
+export function navDestination(stop, areaLabel = '') {
   const raw = String(stop?.rawAddress || '').trim();
   if (!raw) return '';
   let street = raw.split(',')[0];
   street = street.replace(/\s+[A-Za-z]{2}\s+\d{5}(?:-\d{4})?\s*$/, '').replace(/\s+\d{5}(?:-\d{4})?\s*$/, '');
   street = stripUnitDesignators(street).replace(/\s{2,}/g, ' ').trim();
-  return street || raw;
+  if (!street) return raw;
+
+  // Town from the address itself ("…, Prescott, AZ 86305" or "… Prescott AZ 86305"), else Route City.
+  let ownTown = areaHint(parseDisplayAddress(raw).cityLine);
+  const inline = ownTown.match(/^([A-Za-z][A-Za-z\s]*?)\s+([A-Za-z]{2})$/);
+  if (inline && !raw.includes(',')) {
+    // "500 Iron Springs Rd Prescott AZ 86305": the town is still on the end of the street.
+    ownTown = `${inline[1]}, ${inline[2].toUpperCase()}`;
+    const tail = new RegExp(`\\s+${inline[1].replace(/\s+/g, '\\s+')}$`, 'i');
+    street = street.replace(tail, '').trim();
+  }
+  const routeTown = areaHint(areaLabel);
+  const isStateOnly = (t) => /^[A-Za-z]{2}$/.test(t.trim());
+  const town = ownTown && !isStateOnly(ownTown) ? ownTown : routeTown || ownTown;
+  return town ? `${street}, ${town}` : street;
+}
+
+/** Google's Place ID for a stop (saved by a Google lookup or a picked suggestion), or ''. */
+function placeIdOf(stop) {
+  const id = String(stop?.placeId || '').trim();
+  return /^[A-Za-z0-9_-]{10,}$/.test(id) ? id : '';
 }
 
 /**
- * Single-stop link: Google Maps search (`/maps/search/?api=1&query=`), Android auto-start
- * (`google.navigation:q=`) when useDirectIntent is on, or Waze (`waze.com/ul?q=…&navigate=yes`).
- * `areaLabel` is unused (navigation never adds the Route City); kept so callers don't change.
+ * Single-stop link: Google Maps search (`/maps/search/?api=1&query=`, plus `query_place_id` when
+ * the stop has a Google Place ID: Google goes to that exact place and uses the text only if it
+ * can't find the ID), Android auto-start (`google.navigation:q=`, which takes no Place ID) when
+ * useDirectIntent is on, or Waze (`waze.com/ul?q=…&navigate=yes`; Waze has no Place IDs).
  */
 export function buildSingleStopMapsUrl(stop, areaLabel = '', options = {}) {
-  const dest = navDestination(stop);
+  const dest = navDestination(stop, areaLabel);
   if (!dest) return 'https://www.google.com/maps';
 
   const navApp = options?.navApp || 'google';
@@ -450,26 +486,31 @@ export function buildSingleStopMapsUrl(stop, areaLabel = '', options = {}) {
   if (useDirectIntent) {
     return `google.navigation:q=${encodeURIComponent(dest)}&mode=d`;
   }
-  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(dest)}`;
+  const pid = placeIdOf(stop);
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(dest)}${pid ? `&query_place_id=${encodeURIComponent(pid)}` : ''}`;
 }
 
 /**
  * Build Google Maps MULTI-STOP Batch URL for up to 10 stops.
+ * Place IDs: `destination_place_id` / `origin_place_id` when that stop has one;
+ * `waypoint_place_ids` only when every waypoint has one (Google pairs them one-to-one).
  * Always passes an explicit fresh `origin=` and `%7C`-encoded `waypoints=` so Android Google Maps
  * clears any old multi-stop session and loads all stops in the new batch cleanly.
  */
 export function buildBatchMapsUrl(stopsBatch, areaLabel = '', gpsCoords = null) {
   const valid = (stopsBatch || [])
-    .map((s) => navDestination(s))
-    .filter(Boolean)
+    .map((s) => ({ text: navDestination(s, areaLabel), pid: placeIdOf(s) }))
+    .filter((v) => v.text)
     .slice(0, 10);
 
   if (valid.length === 0) return 'https://www.google.com/maps';
   if (valid.length === 1) {
-    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(valid[0])}`;
+    const only = valid[0];
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(only.text)}${only.pid ? `&query_place_id=${encodeURIComponent(only.pid)}` : ''}`;
   }
 
   let origin = '';
+  let originPid = '';
   let waypointsList = [];
   const destination = valid[valid.length - 1];
 
@@ -478,14 +519,21 @@ export function buildBatchMapsUrl(stopsBatch, areaLabel = '', gpsCoords = null) 
     waypointsList = valid.slice(0, -1);
   } else {
     // Explicit Stop 1 as origin so Google Maps still builds a clean multi-stop route wiping old stops
-    origin = valid[0];
+    origin = valid[0].text;
+    originPid = valid[0].pid;
     waypointsList = valid.slice(1, -1);
   }
 
-  let url = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}&destination=${encodeURIComponent(destination)}&travelmode=driving`;
+  let url = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(origin)}`;
+  if (originPid) url += `&origin_place_id=${encodeURIComponent(originPid)}`;
+  url += `&destination=${encodeURIComponent(destination.text)}`;
+  if (destination.pid) url += `&destination_place_id=${encodeURIComponent(destination.pid)}`;
+  url += '&travelmode=driving';
   if (waypointsList.length > 0) {
-    const encodedWaypoints = waypointsList.map((w) => encodeURIComponent(w)).join('%7C');
-    url += `&waypoints=${encodedWaypoints}`;
+    url += `&waypoints=${waypointsList.map((w) => encodeURIComponent(w.text)).join('%7C')}`;
+    if (waypointsList.every((w) => w.pid)) {
+      url += `&waypoint_place_ids=${waypointsList.map((w) => encodeURIComponent(w.pid)).join('%7C')}`;
+    }
   }
   return url;
 }

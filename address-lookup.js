@@ -17,7 +17,7 @@
 // Never throws: any service error, timeout or block simply counts as "not found" for that service.
 // ---------------------------------------------------------------------------------------------
 
-import { parseDisplayAddress, streetGroupKey, stripUnitDesignators } from './address-utils.js';
+import { parseDisplayAddress, streetGroupKey, stripUnitDesignators, areaHint } from './address-utils.js';
 import { haversineKm, fetchWithTimeout, US_STATE_ABBREV_BY_NAME } from './common.js';
 
 /* =============================== Public interface ===============================
@@ -38,7 +38,7 @@ import { haversineKm, fetchWithTimeout, US_STATE_ABBREV_BY_NAME } from './common
  *  areaCenter(areaLabel)                     → { lat, lon } | null
  *
  *  ctx    = { areaLabel: 'Prescott Valley, AZ 86314', near: { lat, lon } | null }
- *  Result = { verified: true,  lat, lon, matchedAddress, source: 'photon'|'nominatim'|'google' }
+ *  Result = { verified: true,  lat, lon, matchedAddress, source: 'photon'|'nominatim'|'google', placeId? (Google only) }
  *         | { verified: false, reason: 'not-found' | 'no-address' }
  * ================================================================================= */
 
@@ -122,18 +122,8 @@ function joinAddress(streetLine, unit, city, st, zip) {
   return [`${streetLine}${unit ? ` ${unit}` : ''}`, city, [st, zip].filter(Boolean).join(' ')].filter(Boolean).join(', ');
 }
 
-/**
- * The Route City box, cut down to what helps a lookup: the town and state only.
- * Its ZIP is dropped (GPS once filled in "Yavapai County, AZ 86341" — a Sedona PO Box ZIP — for
- * Prescott Valley, and nothing matched), and so is a county name. "Yavapai County, AZ 86341" → "AZ".
- */
-export function areaHint(areaLabel = '') {
-  const parts = String(areaLabel || '')
-    .split(',')
-    .map((p) => p.replace(/\b\d{5}(?:-\d{4})?\b/g, '').trim())
-    .filter((p) => p && !/\bcounty\b/i.test(p));
-  return parts.join(', ');
-}
+// areaHint now lives in address-utils.js (navigation uses it too); re-exported so callers don't change.
+export { areaHint };
 
 function lookupText(rawAddress, areaLabel) {
   const street = stripUnitDesignators(String(rawAddress || '').trim());
@@ -293,6 +283,7 @@ async function googleDetails(placeId, sessionToken) {
     return c ? (short ? c.shortText : c.longText) || '' : '';
   };
   return {
+    placeId,
     lat: data.location.latitude,
     lon: data.location.longitude,
     number: comp('street_number'),
@@ -309,6 +300,7 @@ function googleResult(place, unit) {
     lat: place.lat,
     lon: place.lon,
     matchedAddress: joinAddress(`${place.number} ${place.route}`, unit, place.city, place.st, place.zip),
+    placeId: place.placeId, // Google's ID for this exact house: the Maps button sends it (v1.31)
     source: 'google'
   };
 }

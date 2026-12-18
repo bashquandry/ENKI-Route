@@ -180,7 +180,7 @@ let viewingDeliveredId = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.30';
+const APP_VERSION = '1.31';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -568,7 +568,7 @@ function getActiveStopAndNext() {
    The only place address-lookup results are written onto stops, and the only place the rest
    of the app asks where a stop is. Stop fields: lat, lon, addrCheck
    ('ok' = verified, 'review' = not verified, missing = not checked yet), addrSource
-   ('photon' | 'nominatim' | 'google' | 'manual'), verifiedAddress.
+   ('photon' | 'nominatim' | 'google' | 'manual'), verifiedAddress, placeId (Google only).
    ========================================== */
 
 /** Where a stop is, for Optimize and the Preview map. Only verified stops have a location. */
@@ -588,7 +588,7 @@ function lookupContext() {
   };
 }
 
-const LOCATION_FIELDS = ['lat', 'lon', 'addrCheck', 'addrSource', 'verifiedAddress'];
+const LOCATION_FIELDS = ['lat', 'lon', 'addrCheck', 'addrSource', 'verifiedAddress', 'placeId'];
 
 function clearStopLocation(stop) {
   for (const f of LOCATION_FIELDS) delete stop[f];
@@ -613,6 +613,10 @@ function applyLookupResult(stop, result) {
     stop.addrSource = result.source;
     if (result.matchedAddress) stop.verifiedAddress = result.matchedAddress;
     else delete stop.verifiedAddress;
+    // Google's Place ID (Google lookups and picked suggestions only). A pin placed by hand or
+    // another service has none, so an old ID never outlives the location it came with.
+    if (result.placeId) stop.placeId = result.placeId;
+    else delete stop.placeId;
     delete stop.geocodedQuery;
   } else {
     clearStopLocation(stop);

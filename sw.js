@@ -1,4 +1,4 @@
-const CACHE_NAME = 'enki-route-v30';
+const CACHE_NAME = 'enki-route-v31';
 const APP_SHELL = [
   './',
   './index.html',
