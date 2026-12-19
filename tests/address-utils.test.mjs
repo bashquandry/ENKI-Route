@@ -100,3 +100,26 @@ test('Unit field: shown on the HUD, used for duplicates, never in navigation', (
   assert.equal(addressesLikelySame('123 Main St', '123 Main St', 'PO Box 45', 'Box 45'), true);
   assert.equal(addressesLikelySame('123 Main St Apt 1', '123 Main St', '', 'Apartment 1'), true); // older stop vs new
 });
+
+// v1.33: one BACK button; hold and slide picks BACK L / BACK R. Saved zones stay the same five.
+import { CAR_ZONES, ZONE_BUTTONS, zoneButtonFor, backZoneForSlide } from '../address-utils.js';
+
+test('car zones: saved values unchanged, buttons are FRONT · BACK · TRUNK', () => {
+  assert.deepEqual(CAR_ZONES, ['FRONT', 'BACK L', 'BACK R', 'BACK', 'TRUNK']);
+  assert.deepEqual(ZONE_BUTTONS, ['FRONT', 'BACK', 'TRUNK']);
+  assert.equal(zoneButtonFor('BACK L'), 'BACK');
+  assert.equal(zoneButtonFor('BACK R'), 'BACK');
+  assert.equal(zoneButtonFor('BACK'), 'BACK');
+  assert.equal(zoneButtonFor('FRONT'), 'FRONT');
+  assert.equal(zoneButtonFor(''), '');
+});
+
+test('BACK slide: left = BACK L, right = BACK R, small wobble = BACK', () => {
+  assert.equal(backZoneForSlide(0), 'BACK');
+  assert.equal(backZoneForSlide(-20), 'BACK');
+  assert.equal(backZoneForSlide(20), 'BACK');
+  assert.equal(backZoneForSlide(-40), 'BACK L');
+  assert.equal(backZoneForSlide(40), 'BACK R');
+  assert.equal(backZoneForSlide(-500), 'BACK L');
+  assert.equal(backZoneForSlide(-36, 36), 'BACK L');
+});
