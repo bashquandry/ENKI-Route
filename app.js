@@ -28,6 +28,8 @@ import {
   testGeminiKey
 } from './scanner.js';
 
+import { routeCoverage } from './common.js';
+
 // Route optimization module: stops + settings in, ordered stops out. No lookups inside.
 import { optimizeRemainingStops } from './optimizer.js';
 
@@ -573,6 +575,28 @@ function getActiveStopAndNext() {
    ('ok' = verified, 'review' = not verified, missing = not checked yet), addrSource
    ('photon' | 'nominatim' | 'google' | 'manual'), verifiedAddress, placeId (Google only).
    ========================================== */
+
+/**
+ * Area and stop-to-stop miles for a saved shift, from the map pins kept with each delivered stop
+ * (v1.33). Logs saved before 1.33 have no pins, so they get empty labels.
+ */
+function logCoverage(log) {
+  const delivered = (log.stops || []).filter((s) => s.done);
+  const pinned = delivered
+    .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon))
+    .sort((a, b) => (a.deliveredAt || 0) - (b.deliveredAt || 0));
+  const { areaSqMi, stopMiles, count } = routeCoverage(pinned);
+  const sqMi = (n) => (n < 1 ? n.toFixed(2) : n < 10 ? n.toFixed(1) : String(Math.round(n)));
+  const mi = (n) => (n < 10 ? n.toFixed(1) : String(Math.round(n)));
+  const areaLabel = areaSqMi === null ? '' : `${sqMi(areaSqMi)} sq mi`;
+  const milesLabel = stopMiles === null ? '' : `${mi(stopMiles)} mi`;
+  let note = '';
+  if (areaLabel || milesLabel) {
+    note = `Area = the outline around ${count === delivered.length ? `all ${count}` : `${count} of ${delivered.length}`} delivered stops`
+      + `${count === delivered.length ? '' : ' (the rest had no map pin)'}. Stop to stop = straight lines in delivery order; road miles are more.`;
+  }
+  return { areaLabel, milesLabel, note };
+}
 
 /** Where a stop is, for Optimize and the Preview map. Only verified stops have a location. */
 function locationOf(stop) {
@@ -1914,6 +1938,7 @@ function renderShiftLogs() {
         : '';
       const hasAvgGap = typeof log.avgBetweenMs === 'number' && log.avgBetweenMs > 0;
       const avgGapLabel = hasAvgGap ? formatDuration(log.avgBetweenMs) : '';
+      const cover = logCoverage(log);
 
       return `
         <div class="log-card" data-log-id="${escapeHtml(log.id)}">
@@ -1930,6 +1955,8 @@ function renderShiftLogs() {
             <span class="log-stat-pill tone-green">${log.deliveredStops}/${log.totalStops} Delivered</span>
             ${incomplete > 0 ? `<span class="log-stat-pill tone-amber">${incomplete} Incomplete</span>` : ''}
             <span class="log-stat-pill tone-violet">${log.totalPackages || log.totalStops} Pkgs</span>
+            ${cover.areaLabel ? `<span class="log-stat-pill">Area: ${escapeHtml(cover.areaLabel)}</span>` : ''}
+            ${cover.milesLabel ? `<span class="log-stat-pill">Stop to stop: ${escapeHtml(cover.milesLabel)}</span>` : ''}
           </div>
 
           <!-- Actions on their own row, so the title has the full width -->
@@ -1940,6 +1967,7 @@ function renderShiftLogs() {
 
           <div id="log-details-${escapeHtml(log.id)}" class="log-stops-details">
             ${log.startedAt ? `<div class="log-shift-start">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
+            ${cover.note ? `<div class="log-shift-start">${escapeHtml(cover.note)}</div>` : ''}
             ${(log.stops || [])
               .map((s, idx) => {
                 const d = stopDisplay(s, log.areaLabel);
@@ -2076,7 +2104,10 @@ async function handleNewShiftClick() {
       packages: s.packages || 1,
       done: Boolean(s.done),
       deliveredAt: typeof s.deliveredAt === 'number' ? s.deliveredAt : undefined,
-      splitMs: typeof s.splitMs === 'number' ? s.splitMs : undefined
+      splitMs: typeof s.splitMs === 'number' ? s.splitMs : undefined,
+      // Map pin (v1.33, optional: older logs and stops without a verified location have none),
+      // for the Log's area and stop-to-stop miles. ~1 m precision is plenty.
+      ...(locationOf(s) ? { lat: +locationOf(s).lat.toFixed(5), lon: +locationOf(s).lon.toFixed(5) } : {})
     }))
   });
 

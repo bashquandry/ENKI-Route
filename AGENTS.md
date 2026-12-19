@@ -21,6 +21,9 @@ no build step, no npm dependencies. Hosted on Netlify, deployed from `main`.
   (`kind: 'enki-route-backup'`) hold those two shapes; restore goes through `loadState()`.
   Never change either shape without a migration in `loadState()` —
   saved stops and shift logs must survive updates.
+- Shift-log stops may carry `lat` / `lon` (v1.33, optional; copied from `locationOf` when the shift
+  is saved). The Log's Area and Stop-to-stop numbers come from them through `routeCoverage` (common.js);
+  older logs have none and simply don't show those numbers.
 - Each stop's `pkgZones` (one car zone per package) is the source of truth; `packages` and
   `zone` are derived. Change them only through the helpers in address-utils.js
   (`syncStopPackages`, `addPackagesToStop`, `setStopPackageCount`).
