@@ -336,6 +336,26 @@ export function addressesLikelySame(rawA, rawB, unitA = '', unitB = '') {
    ========================================== */
 export const CAR_ZONES = ['FRONT', 'BACK L', 'BACK R', 'BACK', 'TRUNK'];
 
+/**
+ * The car-zone buttons on screen (v1.33). BACK L and BACK R have no button of their own:
+ * tap BACK for BACK, or hold BACK and slide left / right for BACK L / BACK R.
+ * Saved values are still the five CAR_ZONES.
+ */
+export const ZONE_BUTTONS = ['FRONT', 'BACK', 'TRUNK'];
+export const BACK_ZONES = ['BACK L', 'BACK', 'BACK R'];
+
+/** The button a saved zone belongs to ('BACK L' → 'BACK'); other zones are their own button. */
+export function zoneButtonFor(zone) {
+  return BACK_ZONES.includes(zone) ? 'BACK' : zone;
+}
+
+/** Hold-and-slide on BACK: how far the thumb moved sideways (px) → the zone it picks. */
+export function backZoneForSlide(dx, threshold = 32) {
+  if (dx <= -threshold) return 'BACK L';
+  if (dx >= threshold) return 'BACK R';
+  return 'BACK';
+}
+
 /** Read a stop's per-package zones without changing it (handles stops saved before pkgZones existed). */
 export function getPkgZones(stop) {
   const count = Math.max(1, parseInt(stop?.packages, 10) || 1);

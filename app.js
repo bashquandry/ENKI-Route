@@ -10,11 +10,14 @@ import {
   addressesLikelySame,
   findDuplicateStopGroups,
   CAR_ZONES,
+  ZONE_BUTTONS,
+  BACK_ZONES,
+  zoneButtonFor,
+  backZoneForSlide,
   getPkgZones,
   syncStopPackages,
   addPackagesToStop,
   setStopPackageCount,
-  zoneCounts,
   zoneSummary
 } from './address-utils.js';
 
@@ -24,6 +27,8 @@ import {
   playFeedbackTone,
   testGeminiKey
 } from './scanner.js';
+
+import { routeCoverage } from './common.js';
 
 // Route optimization module: stops + settings in, ordered stops out. No lookups inside.
 import { optimizeRemainingStops } from './optimizer.js';
@@ -180,7 +185,7 @@ let viewingDeliveredId = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.32';
+const APP_VERSION = '1.33';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -570,6 +575,28 @@ function getActiveStopAndNext() {
    ('ok' = verified, 'review' = not verified, missing = not checked yet), addrSource
    ('photon' | 'nominatim' | 'google' | 'manual'), verifiedAddress, placeId (Google only).
    ========================================== */
+
+/**
+ * Area and stop-to-stop miles for a saved shift, from the map pins kept with each delivered stop
+ * (v1.33). Logs saved before 1.33 have no pins, so they get empty labels.
+ */
+function logCoverage(log) {
+  const delivered = (log.stops || []).filter((s) => s.done);
+  const pinned = delivered
+    .filter((s) => Number.isFinite(s.lat) && Number.isFinite(s.lon))
+    .sort((a, b) => (a.deliveredAt || 0) - (b.deliveredAt || 0));
+  const { areaSqMi, stopMiles, count } = routeCoverage(pinned);
+  const sqMi = (n) => (n < 1 ? n.toFixed(2) : n < 10 ? n.toFixed(1) : String(Math.round(n)));
+  const mi = (n) => (n < 10 ? n.toFixed(1) : String(Math.round(n)));
+  const areaLabel = areaSqMi === null ? '' : `${sqMi(areaSqMi)} sq mi`;
+  const milesLabel = stopMiles === null ? '' : `${mi(stopMiles)} mi`;
+  let note = '';
+  if (areaLabel || milesLabel) {
+    note = `Area = the outline around ${count === delivered.length ? `all ${count}` : `${count} of ${delivered.length}`} delivered stops`
+      + `${count === delivered.length ? '' : ' (the rest had no map pin)'}. Stop to stop = straight lines in delivery order; road miles are more.`;
+  }
+  return { areaLabel, milesLabel, note };
+}
 
 /** Where a stop is, for Optimize and the Preview map. Only verified stops have a location. */
 function locationOf(stop) {
@@ -1132,8 +1159,13 @@ function renderDriveHUD() {
     `;
   }
 
-  const zones = CAR_ZONES;
-  const currentZoneCounts = new Map(zoneCounts(shown).map((x) => [x.zone, x.count]));
+  // One button per group: BACK covers BACK L / BACK / BACK R (hold and slide to pick a side)
+  const buttonCounts = new Map();
+  for (const z of getPkgZones(shown)) {
+    if (z) buttonCounts.set(zoneButtonFor(z), (buttonCounts.get(zoneButtonFor(z)) || 0) + 1);
+  }
+  const backKinds = BACK_ZONES.filter((z) => getPkgZones(shown).includes(z));
+  const chipLabel = (z) => (z === 'BACK' && backKinds.length === 1 ? backKinds[0] : z);
   const currentPkgCount = getPkgZones(shown).length;
   const isWaze = state.navApp === 'waze';
   const pendingPkgCount = totalPackageCount(getPendingStops());
@@ -1179,9 +1211,9 @@ function renderDriveHUD() {
       ${disp.cityLine ? `<div class="hud-city-line">${escapeHtml(disp.cityLine)}</div>` : ''}
 
       <div class="hud-zone-selector" aria-label="Car Location">
-        ${zones.map((z) => `
-          <button class="zone-chip ${currentZoneCounts.has(z) ? 'selected' : ''}" data-quick-zone="${z}" type="button">
-            ${z}${currentPkgCount > 1 && (currentZoneCounts.get(z) || 0) > 1 ? `<span class="zone-chip-count">${currentZoneCounts.get(z)}</span>` : ''}
+        ${ZONE_BUTTONS.map((z) => `
+          <button class="zone-chip ${z === 'BACK' ? 'zone-chip-back' : ''} ${buttonCounts.has(z) ? 'selected' : ''}" data-quick-zone="${z}" type="button"${z === 'BACK' ? ` aria-label="${escapeHtml(chipLabel(z))}. Hold and slide left for BACK L, right for BACK R"` : ''}>
+            ${escapeHtml(chipLabel(z))}${currentPkgCount > 1 && (buttonCounts.get(z) || 0) > 1 ? `<span class="zone-chip-count">${buttonCounts.get(z)}</span>` : ''}
           </button>
         `).join('')}
       </div>
@@ -1217,27 +1249,28 @@ function renderDriveHUD() {
 
   container.querySelector('#hud-edit-stop-btn')?.addEventListener('click', () => openEditModal(shown.id));
 
-  container.querySelectorAll('[data-quick-zone]').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      const z = chip.dataset.quickZone;
-      const pkgZones = getPkgZones(shown);
-      if (pkgZones.length === 1) {
-        // Single package: tap toggles its zone, as before
-        syncStopPackages(shown, [pkgZones[0] === z ? '' : z]);
-      } else {
-        // Several packages: each tap places the next unplaced package in this zone.
-        // Once all are placed, open the editor to move them around.
-        const firstUnplaced = pkgZones.indexOf('');
-        if (firstUnplaced === -1) {
-          openEditModal(shown.id);
-          return;
-        }
-        pkgZones[firstUnplaced] = z;
-        syncStopPackages(shown, pkgZones);
+  const quickPickZone = (z) => {
+    const pkgZones = getPkgZones(shown);
+    if (pkgZones.length === 1) {
+      // Single package: tap toggles its zone, as before
+      syncStopPackages(shown, [pkgZones[0] === z ? '' : z]);
+    } else {
+      // Several packages: each tap places the next unplaced package in this zone.
+      // Once all are placed, open the editor to move them around.
+      const firstUnplaced = pkgZones.indexOf('');
+      if (firstUnplaced === -1) {
+        openEditModal(shown.id);
+        return;
       }
-      saveState();
-      renderAll();
-    });
+      pkgZones[firstUnplaced] = z;
+      syncStopPackages(shown, pkgZones);
+    }
+    saveState();
+    renderAll();
+  };
+  container.querySelectorAll('[data-quick-zone]').forEach((chip) => {
+    if (chip.dataset.quickZone === 'BACK') wireBackChip(chip, quickPickZone);
+    else chip.addEventListener('click', () => quickPickZone(chip.dataset.quickZone));
   });
 
   // Always compute the Google Maps URL dynamically from the live current stop object on click!
@@ -1905,6 +1938,7 @@ function renderShiftLogs() {
         : '';
       const hasAvgGap = typeof log.avgBetweenMs === 'number' && log.avgBetweenMs > 0;
       const avgGapLabel = hasAvgGap ? formatDuration(log.avgBetweenMs) : '';
+      const cover = logCoverage(log);
 
       return `
         <div class="log-card" data-log-id="${escapeHtml(log.id)}">
@@ -1921,6 +1955,8 @@ function renderShiftLogs() {
             <span class="log-stat-pill tone-green">${log.deliveredStops}/${log.totalStops} Delivered</span>
             ${incomplete > 0 ? `<span class="log-stat-pill tone-amber">${incomplete} Incomplete</span>` : ''}
             <span class="log-stat-pill tone-violet">${log.totalPackages || log.totalStops} Pkgs</span>
+            ${cover.areaLabel ? `<span class="log-stat-pill">Area: ${escapeHtml(cover.areaLabel)}</span>` : ''}
+            ${cover.milesLabel ? `<span class="log-stat-pill">Stop to stop: ${escapeHtml(cover.milesLabel)}</span>` : ''}
           </div>
 
           <!-- Actions on their own row, so the title has the full width -->
@@ -1931,6 +1967,7 @@ function renderShiftLogs() {
 
           <div id="log-details-${escapeHtml(log.id)}" class="log-stops-details">
             ${log.startedAt ? `<div class="log-shift-start">Shift clock started ${escapeHtml(formatClockTime(log.startedAt))} (first package added)</div>` : ''}
+            ${cover.note ? `<div class="log-shift-start">${escapeHtml(cover.note)}</div>` : ''}
             ${(log.stops || [])
               .map((s, idx) => {
                 const d = stopDisplay(s, log.areaLabel);
@@ -2067,7 +2104,10 @@ async function handleNewShiftClick() {
       packages: s.packages || 1,
       done: Boolean(s.done),
       deliveredAt: typeof s.deliveredAt === 'number' ? s.deliveredAt : undefined,
-      splitMs: typeof s.splitMs === 'number' ? s.splitMs : undefined
+      splitMs: typeof s.splitMs === 'number' ? s.splitMs : undefined,
+      // Map pin (v1.33, optional: older logs and stops without a verified location have none),
+      // for the Log's area and stop-to-stop miles. ~1 m precision is plenty.
+      ...(locationOf(s) ? { lat: +locationOf(s).lat.toFixed(5), lon: +locationOf(s).lon.toFixed(5) } : {})
     }))
   });
 
@@ -2390,8 +2430,117 @@ function openManualAddModal() {
 }
 
 function syncEditZoneChips() {
+  const zone = editingPkgZones[0] || '';
   document.querySelectorAll('[data-edit-zone]').forEach((btn) => {
-    btn.classList.toggle('selected', btn.dataset.editZone === (editingPkgZones[0] || ''));
+    const selected = btn.dataset.editZone === zoneButtonFor(zone);
+    btn.classList.toggle('selected', selected);
+    if (btn.dataset.editZone === 'BACK') btn.textContent = selected ? zone : 'BACK';
+  });
+}
+
+/* ==========================================
+   BACK BUTTON (v1.33): tap = BACK. Hold (or start sliding) and it grows into a slider:
+   slide left = BACK L, right = BACK R, let go in the middle = BACK.
+   ========================================== */
+const BACK_HOLD_MS = 300;       // hold this long and the slider opens
+const BACK_SLIDE_PX = 36;       // half the middle segment (styles.css .back-slider: 72px)
+const BACK_MOVE_START_PX = 12;  // a quick sideways slide opens it without waiting
+
+/** Wire one BACK chip. `onPick(zone)` gets 'BACK', 'BACK L' or 'BACK R'. */
+function wireBackChip(chip, onPick) {
+  let start = null;          // { x, y, id } of the finger that went down
+  let timer = null;
+  let slider = null;         // the grown slider while holding
+  let centerX = 0;           // slider middle (picks are measured from here)
+  let current = 'BACK';
+  let skipClickUntil = 0;
+
+  const highlight = (zone, buzz = true) => {
+    if (buzz && zone !== current) navigator.vibrate?.(12);
+    current = zone;
+    slider?.querySelectorAll('[data-slide-zone]').forEach((seg) => {
+      seg.classList.toggle('active', seg.dataset.slideZone === zone);
+    });
+  };
+
+  const open = () => {
+    clearTimeout(timer);
+    timer = null;
+    if (slider || !start) return;
+    const r = chip.getBoundingClientRect();
+    slider = document.createElement('div');
+    slider.className = 'back-slider';
+    slider.setAttribute('aria-hidden', 'true');
+    slider.innerHTML = `
+      <span class="back-slider-seg" data-slide-zone="BACK L">◀ BACK L</span>
+      <span class="back-slider-seg" data-slide-zone="BACK">BACK</span>
+      <span class="back-slider-seg" data-slide-zone="BACK R">BACK R ▶</span>`;
+    document.body.appendChild(slider);
+    // Centred on the thumb, above it so the thumb doesn't cover it (below if there's no room)
+    const w = slider.offsetWidth;
+    const h = slider.offsetHeight;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, start.x - w / 2));
+    const top = r.top - h - 12 >= 8 ? r.top - h - 12 : r.bottom + 12;
+    slider.style.left = `${left}px`;
+    slider.style.top = `${top}px`;
+    centerX = left + w / 2;
+    chip.classList.add('holding');
+    try { chip.setPointerCapture(start.id); } catch { /* finger already gone */ }
+    navigator.vibrate?.(20);
+    highlight(backZoneForSlide(start.x - centerX, BACK_SLIDE_PX), false);
+  };
+
+  const close = () => {
+    clearTimeout(timer);
+    timer = null;
+    start = null;
+    slider?.remove();
+    slider = null;
+    chip.classList.remove('holding');
+  };
+
+  chip.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    close();
+    start = { x: e.clientX, y: e.clientY, id: e.pointerId };
+    current = 'BACK';
+    timer = setTimeout(open, BACK_HOLD_MS);
+  });
+
+  chip.addEventListener('pointermove', (e) => {
+    if (!start || e.pointerId !== start.id) return;
+    if (!slider) {
+      const dx = Math.abs(e.clientX - start.x);
+      const dy = Math.abs(e.clientY - start.y);
+      if (dx >= BACK_MOVE_START_PX && dx > dy) open();
+      else if (dy >= BACK_MOVE_START_PX) close(); // scrolling the page, not choosing
+      if (!slider) return;
+    }
+    highlight(backZoneForSlide(e.clientX - centerX, BACK_SLIDE_PX));
+  });
+
+  chip.addEventListener('pointerup', (e) => {
+    if (!start || e.pointerId !== start.id) return;
+    const picked = slider ? current : null;
+    close();
+    if (picked) {
+      skipClickUntil = Date.now() + 600; // the click that follows this lift is not a tap
+      onPick(picked);
+    }
+  });
+  chip.addEventListener('pointercancel', close);
+
+  // While the slider is open the page must not scroll (touch-action: pan-y lets it start otherwise)
+  chip.addEventListener('touchmove', (e) => { if (slider) e.preventDefault(); }, { passive: false });
+  // No long-press menu / text selection on this button
+  chip.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  chip.addEventListener('click', (e) => {
+    if (Date.now() < skipClickUntil) {
+      e.preventDefault();
+      return;
+    }
+    onPick('BACK');
   });
 }
 
@@ -2958,10 +3107,12 @@ function initApp() {
   });
 
   document.querySelectorAll('[data-edit-zone]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      editingPkgZones[0] = btn.dataset.editZone;
+    const pick = (zone) => {
+      editingPkgZones[0] = zone;
       syncEditZoneChips();
-    });
+    };
+    if (btn.dataset.editZone === 'BACK') wireBackChip(btn, pick);
+    else btn.addEventListener('click', () => pick(btn.dataset.editZone));
   });
 
   document.getElementById('pkg-dec-btn')?.addEventListener('click', () => {

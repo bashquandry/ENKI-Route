@@ -495,6 +495,66 @@ svg.icon {
   color: var(--zone-amber-fg);
 }
 
+/* BACK: tap = BACK, hold and slide = BACK L / BACK R. Faint ‹ › hint that it slides. */
+.zone-chip-back {
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: transform 0.12s ease;
+}
+.zone-chip-back::before,
+.zone-chip-back::after {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 0.9rem;
+  opacity: 0.45;
+}
+.zone-chip-back::before { content: '‹'; left: 6px; }
+.zone-chip-back::after { content: '›'; right: 6px; }
+.zone-chip-back.holding {
+  transform: scale(1.1);
+  z-index: 2;
+  box-shadow: 0 0 0 2px var(--zone-amber);
+}
+
+/* The slider that opens while BACK is held. Middle segment = 2 × BACK_SLIDE_PX in app.js. */
+.back-slider {
+  position: fixed;
+  z-index: 10000;
+  display: grid;
+  grid-template-columns: 1fr 72px 1fr;
+  width: min(300px, calc(100vw - 16px));
+  height: 64px;
+  background: var(--surface);
+  border: 2px solid var(--zone-amber);
+  border-radius: 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+  animation: back-slider-in 0.12s ease-out;
+}
+.back-slider-seg {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  font-weight: 800;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+.back-slider-seg + .back-slider-seg { border-left: 1px solid var(--divider); }
+.back-slider-seg.active {
+  background: var(--zone-amber);
+  color: var(--zone-amber-fg);
+}
+@keyframes back-slider-in {
+  from { transform: scale(0.85); opacity: 0; }
+}
+
 /* Up Next Card */
 .hud-next-card {
   padding: 11px 16px;
