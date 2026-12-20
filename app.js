@@ -154,6 +154,7 @@ const state = {
   areaLabel: '',
   gpsCoords: null,
   returnHub: null, // { lat, lon } when the 📌 return-here pin is on
+  controlsCollapsed: false, // Stops screen: Add Stops + Route & Shift Controls hidden (v1.34)
   ...Object.fromEntries(SETTINGS.map((s) => [s.key, s.def])),
   currentView: 'drive'
 };
@@ -185,7 +186,7 @@ let viewingDeliveredId = null;
 
 // App version shown on the start screen and in Settings: "1.N".
 // N is the release number and must match CACHE_NAME in sw.js (enki-route-vN).
-const APP_VERSION = '1.33';
+const APP_VERSION = '1.34';
 
 function uid() {
   return 's_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
@@ -262,6 +263,8 @@ function loadState() {
     if (saved.returnHub && typeof saved.returnHub.lat === 'number' && typeof saved.returnHub.lon === 'number') {
       state.returnHub = saved.returnHub;
     }
+    // v1.34, optional: older saves have none, so the controls start shown
+    if (typeof saved.controlsCollapsed === 'boolean') state.controlsCollapsed = saved.controlsCollapsed;
     for (const setting of SETTINGS) {
       if (setting.ok(saved[setting.key])) state[setting.key] = saved[setting.key];
     }
@@ -320,6 +323,7 @@ function saveState() {
         areaLabel: state.areaLabel,
         gpsCoords: state.gpsCoords,
         returnHub: state.returnHub,
+        controlsCollapsed: state.controlsCollapsed,
         ...Object.fromEntries(SETTINGS.map((setting) => [setting.key, state[setting.key]]))
       })
     );
@@ -1408,6 +1412,8 @@ function renderStopsView() {
     ].join('');
   }
 
+  renderControlsCollapsed();
+
   const hubPin = document.getElementById('return-hub-btn');
   if (hubPin) {
     hubPin.classList.toggle('active', Boolean(state.returnHub));
@@ -1959,10 +1965,10 @@ function renderShiftLogs() {
             ${cover.milesLabel ? `<span class="log-stat-pill">Stop to stop: ${escapeHtml(cover.milesLabel)}</span>` : ''}
           </div>
 
-          <!-- Actions on their own row, so the title has the full width -->
+          <!-- Actions on their own row, so the title has the full width. Delete left, Details right (v1.34). -->
           <div class="log-card-actions">
-            <button class="text-action-btn" data-toggle-log="${escapeHtml(log.id)}" type="button">Details</button>
             <button class="text-action-btn tone-danger" data-delete-log="${escapeHtml(log.id)}" type="button">Delete</button>
+            <button class="text-action-btn" data-toggle-log="${escapeHtml(log.id)}" type="button">Details</button>
           </div>
 
           <div id="log-details-${escapeHtml(log.id)}" class="log-stops-details">
@@ -2030,6 +2036,24 @@ function renderShiftLogs() {
 /* ==========================================
    MASTER RENDER
    ========================================== */
+/** Stops screen: show or hide the Add Stops body and the Route & Shift Controls card together. */
+function renderControlsCollapsed() {
+  const collapsed = Boolean(state.controlsCollapsed);
+  const body = document.getElementById('add-stops-body');
+  const routePanel = document.getElementById('route-controls-panel');
+  const btn = document.getElementById('controls-toggle-btn');
+  const heading = document.getElementById('add-stops-heading');
+  if (body) body.hidden = collapsed;
+  if (routePanel) routePanel.hidden = collapsed;
+  if (heading) heading.textContent = collapsed ? 'Add Stops · Route & Shift' : 'Add Stops';
+  if (btn) {
+    btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    const label = btn.querySelector('.controls-toggle-text');
+    if (label) label.textContent = collapsed ? 'Show' : 'Hide';
+    btn.title = collapsed ? 'Show Add Stops and Route & Shift Controls' : 'Hide Add Stops and Route & Shift Controls';
+  }
+}
+
 function renderAll() {
   renderCarrierBadge();
   renderDriveHUD();
@@ -2770,6 +2794,13 @@ function initApp() {
       detectGpsBtn.classList.remove('locating');
       detectGpsBtn.disabled = false;
     }
+  });
+
+  // Hide / Show: one tap folds away Add Stops and Route & Shift Controls together
+  document.getElementById('controls-toggle-btn')?.addEventListener('click', () => {
+    state.controlsCollapsed = !state.controlsCollapsed;
+    saveState();
+    renderControlsCollapsed();
   });
 
   // 📌 Return-here pin: tap to pin this spot as the return location, tap again to clear it

@@ -61,10 +61,16 @@
     <section id="view-stops" class="view stops-view">
       <!-- 1. Add Stops Card -->
       <div class="card-panel">
+        <!-- One tap hides (or shows) both Add Stops and Route & Shift Controls, so the list gets the screen (v1.34) -->
         <div class="panel-header-row">
-          <h2 class="section-label">Add Stops</h2>
+          <h2 id="add-stops-heading" class="section-label">Add Stops</h2>
+          <button id="controls-toggle-btn" class="text-action-btn controls-toggle-btn" type="button" aria-expanded="true" aria-controls="add-stops-body route-controls-panel">
+            <span class="controls-toggle-text">Hide</span>
+            <svg class="icon controls-toggle-chevron" viewBox="0 0 24 24" aria-hidden="true"><polyline points="6 15 12 9 18 15"></polyline></svg>
+          </button>
         </div>
 
+        <div id="add-stops-body" class="card-panel-body">
         <div class="segmented-tabs">
           <button class="seg-tab active" data-loader="voice" type="button" aria-label="Voice">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="11" rx="3"></rect><path d="M5 10a7 7 0 0 0 14 0"></path><line x1="12" y1="17" x2="12" y2="22"></line></svg>
@@ -173,10 +179,11 @@
             </svg>
           </button>
         </div>
+        </div>
       </div>
 
       <!-- 2. Route & Shift Controls (Ordered: New Shift, Reset Shift, Optimize Route, Batch First #) -->
-      <div class="card-panel">
+      <div id="route-controls-panel" class="card-panel">
         <div class="panel-header-row">
           <h2 class="section-label">Route & Shift Controls</h2>
           <span id="opt-status-label" class="opt-status"></span>
