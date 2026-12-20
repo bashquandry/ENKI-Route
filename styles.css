@@ -856,6 +856,30 @@ svg.icon {
   gap: 8px;
 }
 
+/* Add Stops body: same spacing as the card it sits in */
+.card-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Hide / Show for Add Stops + Route & Shift Controls (one tap, both panels) */
+.controls-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  padding: 6px 10px 6px 12px;
+}
+.controls-toggle-btn .controls-toggle-chevron {
+  width: 16px;
+  height: 16px;
+  transition: transform 0.15s ease;
+}
+.controls-toggle-btn[aria-expanded="false"] .controls-toggle-chevron {
+  transform: rotate(180deg);
+}
+
 .segmented-tabs {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
